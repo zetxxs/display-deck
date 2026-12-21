@@ -1389,7 +1389,7 @@ impl DisplayDeckApp {
             ui.horizontal(|ui| {
                 let rename_edit = ui.add(
                     egui::TextEdit::singleline(&mut self.rename_buffer)
-                        .desired_width(195.0)
+                        .desired_width(220.0)
                         .font(FontId::proportional(16.5)),
                 );
                 if self.focus_rename_next {
@@ -1399,82 +1399,6 @@ impl DisplayDeckApp {
                 if self.rename_buffer.trim() != profile.name && ui.button("Renombrar").clicked() {
                     let new_name = self.rename_buffer.clone();
                     self.rename_profile(id, &new_name);
-                }
-
-                let hk_label = profile
-                    .hotkey
-                    .as_ref()
-                    .map(|h| h.display_label())
-                    .unwrap_or_else(|| "Asignar atajo".to_string());
-                let hk_color = if profile.hotkey.is_some() {
-                    pal.accent
-                } else {
-                    pal.ink_secondary
-                };
-                if ui
-                    .add(
-                        egui::Button::image_and_text(
-                            icons::svg_icon(icons::URI_KEYBOARD, icons::KEYBOARD_SVG, 14.0, Some(hk_color)),
-                            RichText::new(hk_label).size(12.5).color(hk_color),
-                        )
-                        .fill(pal.bg_elevated)
-                        .stroke(Stroke::new(1.0_f32, pal.hairline)),
-                    )
-                    .clicked()
-                {
-                    self.open_hotkey_modal(ui.ctx(), HotkeyTarget::Profile(id.clone()), profile.hotkey.as_ref());
-                }
-
-                // Audio output selector per profile
-                let audio_label = profile
-                    .audio_device_name
-                    .clone()
-                    .unwrap_or_else(|| "Audio: sin cambio".to_string());
-                let audio_short: String = audio_label.chars().take(20).collect();
-                let devices = self.audio_devices_cache.clone();
-                let mut new_audio: Option<Option<(String, String)>> = None;
-                egui::ComboBox::from_id_salt(format!("audio_combo_{id}"))
-                    .selected_text(audio_short)
-                    .width(145.0)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(profile.audio_device_id.is_none(), "Sin cambio")
-                            .clicked()
-                        {
-                            new_audio = Some(None);
-                        }
-                        for dev in &devices {
-                            let sel = profile.audio_device_id.as_deref() == Some(dev.id.as_str());
-                            if ui.selectable_label(sel, &dev.name).clicked() {
-                                new_audio = Some(Some((dev.id.clone(), dev.name.clone())));
-                            }
-                        }
-                    });
-                if let Some(choice) = new_audio {
-                    let mut saved = None;
-                    {
-                        let mut guard = self.shared_profiles.lock().unwrap();
-                        if let Some(p) = guard.iter_mut().find(|p| &p.id == id) {
-                            match choice {
-                                Some((dev_id, dev_name)) => {
-                                    p.audio_device_id = Some(dev_id);
-                                    p.audio_device_name = Some(dev_name);
-                                }
-                                None => {
-                                    p.audio_device_id = None;
-                                    p.audio_device_name = None;
-                                }
-                            }
-                            saved = Some(p.clone());
-                        }
-                    }
-                    if let Some(p) = saved {
-                        if let Err(e) = profile::save_profile(&p) {
-                            self.show_toast(e, true);
-                        } else {
-                            self.show_toast("Salida de audio actualizada", false);
-                        }
-                    }
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1525,6 +1449,86 @@ impl DisplayDeckApp {
                         self.apply_profile_by_id(id);
                     }
                 });
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let hk_label = profile
+                    .hotkey
+                    .as_ref()
+                    .map(|h| h.display_label())
+                    .unwrap_or_else(|| "Asignar atajo".to_string());
+                let hk_color = if profile.hotkey.is_some() {
+                    pal.accent
+                } else {
+                    pal.ink_secondary
+                };
+                if ui
+                    .add(
+                        egui::Button::image_and_text(
+                            icons::svg_icon(icons::URI_KEYBOARD, icons::KEYBOARD_SVG, 14.0, Some(hk_color)),
+                            RichText::new(hk_label).size(12.5).color(hk_color),
+                        )
+                        .fill(pal.bg_elevated)
+                        .stroke(Stroke::new(1.0_f32, pal.hairline)),
+                    )
+                    .clicked()
+                {
+                    self.open_hotkey_modal(ui.ctx(), HotkeyTarget::Profile(id.clone()), profile.hotkey.as_ref());
+                }
+
+                ui.add_space(10.0);
+                ui.label(RichText::new("Audio:").size(12.5).color(pal.ink_secondary));
+                let audio_label = profile
+                    .audio_device_name
+                    .clone()
+                    .unwrap_or_else(|| "Sin cambio".to_string());
+                let audio_short: String = audio_label.chars().take(24).collect();
+                let devices = self.audio_devices_cache.clone();
+                let mut new_audio: Option<Option<(String, String)>> = None;
+                egui::ComboBox::from_id_salt(format!("audio_combo_{id}"))
+                    .selected_text(audio_short)
+                    .width(190.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(profile.audio_device_id.is_none(), "Sin cambio")
+                            .clicked()
+                        {
+                            new_audio = Some(None);
+                        }
+                        for dev in &devices {
+                            let sel = profile.audio_device_id.as_deref() == Some(dev.id.as_str());
+                            if ui.selectable_label(sel, &dev.name).clicked() {
+                                new_audio = Some(Some((dev.id.clone(), dev.name.clone())));
+                            }
+                        }
+                    });
+                if let Some(choice) = new_audio {
+                    let mut saved = None;
+                    {
+                        let mut guard = self.shared_profiles.lock().unwrap();
+                        if let Some(p) = guard.iter_mut().find(|p| &p.id == id) {
+                            match choice {
+                                Some((dev_id, dev_name)) => {
+                                    p.audio_device_id = Some(dev_id);
+                                    p.audio_device_name = Some(dev_name);
+                                }
+                                None => {
+                                    p.audio_device_id = None;
+                                    p.audio_device_name = None;
+                                }
+                            }
+                            saved = Some(p.clone());
+                        }
+                    }
+                    if let Some(p) = saved {
+                        if let Err(e) = profile::save_profile(&p) {
+                            self.show_toast(e, true);
+                        } else {
+                            self.show_toast("Salida de audio actualizada", false);
+                        }
+                    }
+                }
             });
         } else {
             ui.horizontal(|ui| {
@@ -2144,11 +2148,11 @@ impl DisplayDeckApp {
 
         ui.add_space(10.0);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Resolución").size(12.5).color(pal.ink_secondary));
             egui::ComboBox::from_id_salt(format!("res_combo_{idx}"))
                 .selected_text(format!("{} × {}", mon.width, mon.height))
-                .width(126.0)
+                .width(114.0)
                 .show_ui(ui, |ui| {
                     if modes.is_empty() {
                         for (w, h) in [(3840, 2160), (2560, 1440), (1920, 1080), (1600, 900), (1280, 720)] {
@@ -2179,7 +2183,7 @@ impl DisplayDeckApp {
                     }
                 });
 
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             ui.label(RichText::new("Frecuencia").size(12.5).color(pal.ink_secondary));
             let current_hz = mon.refresh_hz.round() as u32;
             let rates: Vec<u32> = modes
@@ -2191,7 +2195,7 @@ impl DisplayDeckApp {
 
             egui::ComboBox::from_id_salt(format!("hz_combo_{idx}"))
                 .selected_text(format!("{current_hz} Hz"))
-                .width(84.0)
+                .width(74.0)
                 .show_ui(ui, |ui| {
                     for hz in rates {
                         if ui
@@ -2204,7 +2208,7 @@ impl DisplayDeckApp {
                     }
                 });
 
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             ui.label(RichText::new("Orientación").size(12.5).color(pal.ink_secondary));
             egui::Frame::new()
                 .fill(pal.bg_chrome)
@@ -2231,7 +2235,7 @@ impl DisplayDeckApp {
                     });
                 });
 
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             ui.label(RichText::new("Escala").size(12.5).color(pal.ink_secondary));
             let cur_dpi = if mon.dpi_scale_percent > 0 {
                 mon.dpi_scale_percent
@@ -2240,7 +2244,7 @@ impl DisplayDeckApp {
             };
             egui::ComboBox::from_id_salt(format!("dpi_combo_{idx}"))
                 .selected_text(format!("{cur_dpi}%"))
-                .width(72.0)
+                .width(68.0)
                 .show_ui(ui, |ui| {
                     for pct in [100u32, 125, 150, 175, 200, 225, 250] {
                         if ui
@@ -3181,16 +3185,45 @@ fn apply_palette_theme(ctx: &egui::Context, pal: &Palette) {
     } else {
         egui::Visuals::dark()
     };
-    visuals.window_fill = pal.bg_workspace;
+    visuals.window_fill = pal.bg_chrome;
     visuals.panel_fill = pal.bg_workspace;
+    visuals.extreme_bg_color = pal.bg_desk;
+    visuals.faint_bg_color = pal.bg_elevated;
+    visuals.window_stroke = Stroke::new(1.0_f32, pal.hairline);
+
+    let radius = CornerRadius::same(6);
     visuals.widgets.noninteractive.bg_fill = pal.bg_elevated;
-    visuals.widgets.inactive.bg_fill = pal.bg_elevated;
-    visuals.widgets.hovered.bg_fill = pal.bg_hover;
-    visuals.widgets.active.bg_fill = pal.accent;
+    visuals.widgets.noninteractive.weak_bg_fill = pal.bg_elevated;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.hairline);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.ink_secondary);
+    visuals.widgets.noninteractive.corner_radius = radius;
+
+    visuals.widgets.inactive.bg_fill = pal.bg_elevated;
+    visuals.widgets.inactive.weak_bg_fill = pal.bg_elevated;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.hairline);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.ink_primary);
+    visuals.widgets.inactive.corner_radius = radius;
+
+    visuals.widgets.hovered.bg_fill = pal.bg_hover;
+    visuals.widgets.hovered.weak_bg_fill = pal.bg_hover;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.accent.gamma_multiply(0.65));
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.ink_primary);
+    visuals.widgets.hovered.corner_radius = radius;
+
+    visuals.widgets.active.bg_fill = pal.accent;
+    visuals.widgets.active.weak_bg_fill = pal.accent;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.active.corner_radius = radius;
+
+    visuals.widgets.open.bg_fill = pal.bg_hover;
+    visuals.widgets.open.weak_bg_fill = pal.bg_hover;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal.accent);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, pal.ink_primary);
+    visuals.widgets.open.corner_radius = radius;
+
     visuals.selection.bg_fill = pal.accent;
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.window_corner_radius = CornerRadius::same(10);
     ctx.set_visuals(visuals);
 }
