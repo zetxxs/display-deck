@@ -2492,7 +2492,7 @@ impl DisplayDeckApp {
                         );
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("DisplayDeck v0.1.0 · Licencia GPL-3.0-or-later")
+                            RichText::new("DisplayDeck v0.2.0 · Licencia GPL-3.0-or-later")
                                 .size(11.0)
                                 .color(pal.ink_muted),
                         );

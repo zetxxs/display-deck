@@ -32,7 +32,7 @@
 - **Binaire autonome** : **2,47 Mo** (`2 593 280` octets), sans .NET ni WebView2.
 - **RAM en zone de notification (`--minimized`)** : **~37,1 Mo** Working Set (libération mémoire automatique).
 - **CPU au repos** : **0 %** (boucle événementielle, sans scrutation).
-- **Téléchargement** : `DisplayDeck-windows-x64.zip` sur [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest).
+- **Téléchargement** : `display-deck.exe` sur [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest) (exécutable direct, sans archive).
 
 ## Fonctionnalités
 

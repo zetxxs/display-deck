@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0] - 2026-12-21
+
+### Changed
+- **Direct `.exe` GitHub Release**: Releases now publish `display-deck.exe` and `SHA256SUMS.txt` directly without wrapping the executable inside a `.zip` archive.
+- **2x2 Monitor Inspector Grid**: Reorganized monitor controls (Resolución, Frecuencia, Orientación, Escala) into a clean 2x2 grid card layout so controls never feel cramped or overflow horizontally.
+- **Unified Widget Theme**: Harmonized `ComboBox` dropdowns, inputs, buttons, and sidebar profile cards with the app's border/surface tokens in both Dark and Light modes.
+
+### Fixed
+- Stripped UTF-8 BOM from JSON profile/config files on load for full interoperability with PowerShell/Windows editors.
+- Hardened GitHub Issue templates and automated `issue-guard.yml` triage.
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

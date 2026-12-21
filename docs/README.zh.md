@@ -32,7 +32,7 @@
 - **单文件体积**：**2.47 MB**（`2,593,280` 字节），无需 .NET 或 WebView2。
 - **托盘驻留内存 (`--minimized`)**：**约 37.1 MB** Working Set（最小化时自动释放内存）。
 - **空闲 CPU 占用**：**0%**（事件驱动阻塞监听，无轮询、无后台渲染）。
-- **下载**：前往 [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest) 获取 `DisplayDeck-windows-x64.zip`。
+- **下载**：前往 [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest) 直接获取 `display-deck.exe`（单文件绿色版，无需解压）。
 
 ## 核心功能
 

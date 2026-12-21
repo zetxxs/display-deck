@@ -32,7 +32,7 @@
 - **単一実行ファイル**: **2.47 MB** (`2,593,280` バイト)、.NET・WebView2 不要。
 - **トレイ常駐時メモリ (`--minimized`)**: **約 37.1 MB** Working Set（最小化時に自動トリム）。
 - **待機時 CPU**: **0%**（イベント駆動、ポーリングなし）。
-- **ダウンロード**: [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest) から `DisplayDeck-windows-x64.zip` を取得。
+- **ダウンロード**: [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest) から `display-deck.exe` を直接取得（解凍不要）。
 
 ## 主な機能
 

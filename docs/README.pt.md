@@ -32,7 +32,7 @@
 - **Executável único**: **2.47 MB** (`2,593,280` bytes), sem .NET ou WebView2.
 - **RAM em bandeja (`--minimized`)**: **~37.1 MB** Working Set (com liberação automática de memória).
 - **CPU ociosa**: **0%** (orientado a eventos, sem polling).
-- **Download**: baixe `DisplayDeck-windows-x64.zip` em [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest).
+- **Download**: baixe `display-deck.exe` diretamente em [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest) (portátil, sem compactação).
 
 ## Recursos
 

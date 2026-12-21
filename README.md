@@ -54,12 +54,12 @@ Measured on Windows 11 x64 (`release` build):
 
 ## Download & Installation
 
-1. Download `DisplayDeck-windows-x64.zip` from [**GitHub Releases**](https://github.com/zetxxs/display-deck/releases/latest).
+1. Download `display-deck.exe` from [**GitHub Releases**](https://github.com/zetxxs/display-deck/releases/latest).
 2. *(Optional)* Verify integrity against `SHA256SUMS.txt` in PowerShell:
    ```powershell
-   Get-FileHash DisplayDeck-windows-x64.zip -Algorithm SHA256
+   Get-FileHash display-deck.exe -Algorithm SHA256
    ```
-3. Extract `display-deck.exe` anywhere (portable, no installer required) and run it.
+3. Run `display-deck.exe` directly from any folder (portable, no installer or archive extraction required).
 
 ## Features
 
