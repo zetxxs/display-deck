@@ -2065,6 +2065,13 @@ impl DisplayDeckApp {
                         .color(pal.ink_secondary),
                 );
             }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("({}, {})", mon.x, mon.y))
+                    .monospace()
+                    .size(11.5)
+                    .color(pal.ink_muted),
+            );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let can_disable = !mon.active || active_count > 1;
@@ -2245,15 +2252,6 @@ impl DisplayDeckApp {
                         }
                     }
                 });
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("({}, {})", mon.x, mon.y))
-                        .monospace()
-                        .size(12.0)
-                        .color(pal.ink_secondary),
-                );
-            });
         });
     }
 

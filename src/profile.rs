@@ -278,10 +278,11 @@ pub fn ensure_dirs() -> Result<(), String> {
 
 pub fn load_settings() -> AppSettings {
     let path = settings_path();
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(text) = fs::read_to_string(path) else {
         return AppSettings::default();
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    let clean = text.trim_start_matches('\u{feff}');
+    serde_json::from_str(clean).unwrap_or_default()
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
@@ -309,7 +310,8 @@ pub fn load_profiles_from_dir(dir: &Path) -> Result<Vec<DisplayProfile>, String>
             continue;
         }
         if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(profile) = serde_json::from_str::<DisplayProfile>(&content) {
+            let clean = content.trim_start_matches('\u{feff}');
+            if let Ok(profile) = serde_json::from_str::<DisplayProfile>(clean) {
                 profiles.push(profile);
             }
         }
