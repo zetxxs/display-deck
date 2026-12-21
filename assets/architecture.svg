@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="220" viewBox="0 0 960 220" fill="none">
+  <rect x="0.5" y="0.5" width="959" height="219" rx="12" fill="#141416" stroke="#26262C"/>
+
+  <!-- Left Inputs -->
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600">
+    <rect x="28" y="24" width="210" height="42" rx="8" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="133" y="49" fill="#ECEAE4" text-anchor="middle">egui 2D UI &amp; Tray Menu</text>
+
+    <rect x="28" y="88" width="210" height="42" rx="8" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="133" y="113" fill="#ECEAE4" text-anchor="middle">Global Hotkeys (select!)</text>
+
+    <rect x="28" y="152" width="210" height="42" rx="8" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="133" y="177" fill="#ECEAE4" text-anchor="middle">CLI &amp; WM_DISPLAYCHANGE</text>
+  </g>
+
+  <!-- Connectors Left -> Center -->
+  <path d="M238 45H350M238 109H350M238 173H350" stroke="#3A3A44" stroke-width="1.8"/>
+
+  <!-- Center Core -->
+  <rect x="350" y="34" width="260" height="152" rx="10" fill="#1F1D1C" stroke="#E86A33" stroke-width="1.8"/>
+  <text x="480" y="76" fill="#ECEAE4" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" text-anchor="middle">DisplayDeck Core</text>
+  <text x="480" y="102" fill="#E86A33" font-family="Consolas, monospace" font-size="12" text-anchor="middle">0% Idle CPU · Single Instance</text>
+  <text x="480" y="128" fill="#9B9992" font-family="Segoe UI, Arial, sans-serif" font-size="12" text-anchor="middle">JSON Profiles (%APPDATA%)</text>
+  <text x="480" y="148" fill="#9B9992" font-family="Segoe UI, Arial, sans-serif" font-size="12" text-anchor="middle">LUID Remapper &amp; 15s Guard</text>
+
+  <!-- Connectors Center -> Right -->
+  <path d="M610 45H722M610 109H722M610 173H722" stroke="#3A3A44" stroke-width="1.8"/>
+
+  <!-- Right Win32 APIs -->
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600">
+    <rect x="722" y="24" width="210" height="42" rx="8" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="827" y="49" fill="#ECEAE4" text-anchor="middle">Win32 CCD &amp; DPI Scale</text>
+
+    <rect x="722" y="88" width="210" height="42" rx="8" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="827" y="113" fill="#ECEAE4" text-anchor="middle">Core Audio (IPolicyConfig)</text>
+
+    <rect x="722" y="152" width="210" height="42" rx="8" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="827" y="177" fill="#ECEAE4" text-anchor="middle">Identify OSD &amp; Autostart</text>
+  </g>
+</svg>

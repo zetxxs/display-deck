@@ -23,11 +23,24 @@
 
 **DisplayDeck** is a modern, lightweight, native Windows multi-monitor profile switcher written in pure Rust. Inspired by *Monitor Profile Switcher*, it replaces legacy .NET dependencies with a **2.47 MB** standalone executable featuring an interactive 2D monitor topology editor, automatic per-profile audio output switching, per-display DPI scaling, global hotkeys, and a **0%-CPU** background tray mode.
 
-<div align="center">
-  <img src="assets/screenshots/main-dark.png" alt="DisplayDeck Main Interface" width="88%" />
-</div>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/main-dark.png" alt="DisplayDeck Dark Mode" width="100%" /><br />
+      <sub><strong>Dark Mode</strong> (Estudio Hardware)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/main-light.png" alt="DisplayDeck Light Mode" width="100%" /><br />
+      <sub><strong>Light Mode</strong> (Custom Accents)</sub>
+    </td>
+  </tr>
+</table>
 
 ## Performance & Resource Footprint
+
+<div align="center">
+  <img src="assets/resource-chart.svg" alt="DisplayDeck Resource Footprint" width="100%" />
+</div>
 
 Measured on Windows 11 x64 (`release` build):
 
@@ -49,6 +62,10 @@ Measured on Windows 11 x64 (`release` build):
 3. Extract `display-deck.exe` anywhere (portable, no installer required) and run it.
 
 ## Features
+
+<div align="center">
+  <img src="assets/workflow-cards.svg" alt="DisplayDeck Key Workflows" width="100%" />
+</div>
 
 - **Full Display Profiles (Win32 CCD API)**: Save and restore resolution, refresh rate (Hz), orientation (`0°`/`90°`/`180°`/`270°`), DPI scaling (`100%`–`250%`), relative coordinates, primary monitor, and active/disabled displays, with automatic adapter LUID remapping across reboots.
 - **Interactive 2D Topology Editor**: Drag monitors with magnetic edge snapping, view disabled displays inside the stage dock, and double-click to re-enable them.
@@ -92,6 +109,10 @@ display-deck.exe --help           # Show help
 Profiles and settings are stored in `%APPDATA%\DisplayDeck\`.
 
 ## Architecture
+
+<div align="center">
+  <img src="assets/architecture.svg" alt="DisplayDeck Architecture" width="100%" />
+</div>
 
 | Module | Responsibility |
 |---|---|

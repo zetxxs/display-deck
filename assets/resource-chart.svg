@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="200" viewBox="0 0 960 200" fill="none">
+  <rect x="0.5" y="0.5" width="959" height="199" rx="12" fill="#141416" stroke="#26262C"/>
+  <text x="28" y="34" fill="#ECEAE4" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">Measured Resource Footprint (Windows 11 x64 Release)</text>
+  <text x="932" y="34" fill="#9B9992" font-family="Consolas, monospace" font-size="12" text-anchor="end">Zero .NET · Zero WebView2</text>
+
+  <!-- Row 1: Binary Size -->
+  <text x="28" y="72" fill="#9B9992" font-family="Segoe UI, Arial, sans-serif" font-size="13">Standalone .exe</text>
+  <rect x="210" y="57" width="600" height="20" rx="5" fill="#1E1E22"/>
+  <rect x="210" y="57" width="22" height="20" rx="5" fill="#E86A33"/>
+  <text x="826" y="72" fill="#ECEAE4" font-family="Consolas, monospace" font-size="13" font-weight="700">2.47 MB</text>
+
+  <!-- Row 2: Tray RAM -->
+  <text x="28" y="106" fill="#9B9992" font-family="Segoe UI, Arial, sans-serif" font-size="13">Tray RAM (--minimized)</text>
+  <rect x="210" y="91" width="600" height="20" rx="5" fill="#1E1E22"/>
+  <rect x="210" y="91" width="185" height="20" rx="5" fill="#2FB380"/>
+  <text x="826" y="106" fill="#ECEAE4" font-family="Consolas, monospace" font-size="13" font-weight="700">37.1 MB WS</text>
+
+  <!-- Row 3: GUI RAM -->
+  <text x="28" y="140" fill="#9B9992" font-family="Segoe UI, Arial, sans-serif" font-size="13">Active GUI RAM</text>
+  <rect x="210" y="125" width="600" height="20" rx="5" fill="#1E1E22"/>
+  <rect x="210" y="125" width="356" height="20" rx="5" fill="#4A86E8"/>
+  <text x="826" y="140" fill="#ECEAE4" font-family="Consolas, monospace" font-size="13" font-weight="700">71.5 MB WS</text>
+
+  <!-- Row 4: Idle CPU -->
+  <text x="28" y="174" fill="#9B9992" font-family="Segoe UI, Arial, sans-serif" font-size="13">Idle CPU in Tray</text>
+  <rect x="210" y="159" width="600" height="20" rx="5" fill="#1E1E22"/>
+  <rect x="210" y="159" width="4" height="20" rx="2" fill="#E86A33"/>
+  <text x="826" y="174" fill="#E86A33" font-family="Consolas, monospace" font-size="13" font-weight="700">0.0% (select!)</text>
+</svg>

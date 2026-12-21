@@ -16,11 +16,18 @@
 
 **DisplayDeck** ist ein moderner, nativer Multi-Monitor-Profilmanager für Windows, vollständig in Rust entwickelt. Inspiriert von *Monitor Profile Switcher*, kommt er ohne .NET-Abhängigkeiten als ~2,5 MB große Einzeldatei mit interaktivem 2D-Editor, profilabhängigem Audio-Wechsel, DPI-Skalierung, globalen Hotkeys und ressourcenschonendem Tray-Modus.
 
-<div align="center">
-  <img src="../assets/screenshots/main-dark.png" alt="DisplayDeck Oberfläche" width="88%" />
-</div>
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="../assets/screenshots/main-dark.png" alt="Dark Mode" width="100%" /></td>
+    <td align="center" width="50%"><img src="../assets/screenshots/main-light.png" alt="Light Mode" width="100%" /></td>
+  </tr>
+</table>
 
 ## Leistung & Ressourcenverbrauch
+
+<div align="center">
+  <img src="../assets/resource-chart.svg" alt="DisplayDeck Resource Footprint" width="100%" />
+</div>
 
 - **Einzelne `.exe`-Datei**: **2,47 MB** (`2.593.280` Bytes), ohne .NET oder WebView2.
 - **RAM im Tray (`--minimized`)**: **~37,1 MB** Working Set (automatische Speicherbereinigung).
@@ -28,6 +35,10 @@
 - **Download**: `DisplayDeck-windows-x64.zip` unter [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest).
 
 ## Funktionen
+
+<div align="center">
+  <img src="../assets/workflow-cards.svg" alt="DisplayDeck Workflows" width="100%" />
+</div>
 
 - **Vollständige Anzeigeprofile (Win32 CCD API)**: Auflösung, Bildwiederholrate (Hz), Drehung, DPI-Skalierung (`100%`–`250%`), Position, Hauptanzeige und Aktivieren/Deaktivieren einzelner Monitore.
 - **Interaktiver 2D-Editor**: Monitore per Drag & Drop mit Kanten-Einrasten anordnen und deaktivierte Bildschirme per Doppelklick wieder aktivieren.

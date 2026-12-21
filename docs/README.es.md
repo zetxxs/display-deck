@@ -16,11 +16,24 @@
 
 **DisplayDeck** es un gestor moderno, nativo y ultraligero de perfiles de monitores para Windows, escrito 100% en Rust. Inspirado en *Monitor Profile Switcher*, prescinde de .NET Framework en un único ejecutable de **2.47 MB** con editor visual 2D interactivo, cambio automático de salida de audio, escala DPI por pantalla, atajos globales y **0% de CPU** en bandeja.
 
-<div align="center">
-  <img src="../assets/screenshots/main-dark.png" alt="Interfaz principal de DisplayDeck" width="88%" />
-</div>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="../assets/screenshots/main-dark.png" alt="DisplayDeck Modo Oscuro" width="100%" /><br />
+      <sub><strong>Modo Oscuro</strong> (Estudio Hardware)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="../assets/screenshots/main-light.png" alt="DisplayDeck Modo Claro" width="100%" /><br />
+      <sub><strong>Modo Claro</strong> (Acentos personalizados)</sub>
+    </td>
+  </tr>
+</table>
 
 ## Consumo y optimización
+
+<div align="center">
+  <img src="../assets/resource-chart.svg" alt="Consumo de recursos de DisplayDeck" width="100%" />
+</div>
 
 Medido en Windows 11 x64 (compilación `release`):
 
@@ -43,6 +56,10 @@ Medido en Windows 11 x64 (compilación `release`):
 
 ## Características
 
+<div align="center">
+  <img src="../assets/workflow-cards.svg" alt="Flujos principales de DisplayDeck" width="100%" />
+</div>
+
 - **Perfiles completos (Win32 CCD API)**: guarda y restaura resolución, frecuencia (Hz), orientación (`0°`/`90°`/`180°`/`270°`), escala DPI (`100%`–`250%`), posición relativa, monitor principal y pantallas activas/desactivadas.
 - **Editor visual 2D interactivo**: arrastra pantallas con ajuste magnético, visualiza las pantallas desactivadas dentro del escenario y haz doble clic para reactivarlas.
 - **Audio automático por perfil**: cambia el dispositivo de reproducción predeterminado de Windows al aplicar un perfil.
@@ -53,6 +70,10 @@ Medido en Windows 11 x64 (compilación `release`):
 - **Temas y respaldo**: modo Oscuro/Claro, 12 colores de acento + selector `#RRGGBB`, exportar/importar `.json` y CLI integrada.
 
 ## Arquitectura
+
+<div align="center">
+  <img src="../assets/architecture.svg" alt="Arquitectura de DisplayDeck" width="100%" />
+</div>
 
 | Módulo | Función |
 |---|---|

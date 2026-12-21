@@ -16,11 +16,18 @@
 
 **DisplayDeck** は、Rust 製・ネイティブ動作の軽量マルチモニタープロファイル切替ツール（Windows 10/11 対応）です。.NET 不要の約 2.5 MB 単一実行ファイルで、2D ビジュアル配置エディタ、プロファイル別のオーディオ出力切替、DPI スケーリング、グローバルホットキー、省リソースなタスクトレイ常駐を備えています。
 
-<div align="center">
-  <img src="../assets/screenshots/main-dark.png" alt="DisplayDeck メイン画面" width="88%" />
-</div>
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="../assets/screenshots/main-dark.png" alt="Dark Mode" width="100%" /></td>
+    <td align="center" width="50%"><img src="../assets/screenshots/main-light.png" alt="Light Mode" width="100%" /></td>
+  </tr>
+</table>
 
 ## パフォーマンスとリソース消費
+
+<div align="center">
+  <img src="../assets/resource-chart.svg" alt="DisplayDeck Resource Footprint" width="100%" />
+</div>
 
 - **単一実行ファイル**: **2.47 MB** (`2,593,280` バイト)、.NET・WebView2 不要。
 - **トレイ常駐時メモリ (`--minimized`)**: **約 37.1 MB** Working Set（最小化時に自動トリム）。
@@ -28,6 +35,10 @@
 - **ダウンロード**: [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest) から `DisplayDeck-windows-x64.zip` を取得。
 
 ## 主な機能
+
+<div align="center">
+  <img src="../assets/workflow-cards.svg" alt="DisplayDeck Workflows" width="100%" />
+</div>
 
 - **完全なディスプレイプロファイル (Win32 CCD API)**: 解像度、リフレッシュレート (Hz)、回転、DPI スケール (`100%`–`250%`)、相対座標、メインモニター、個別モニターのオン/オフを保存・復元。
 - **インタラクティブ 2D エディタ**: マグネット吸着付きドラッグ配置、無効化されたモニターの視覚表示、ダブルクリックでの再有効化。

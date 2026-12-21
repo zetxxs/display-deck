@@ -16,11 +16,18 @@
 
 **DisplayDeck** 是一款使用纯 Rust 编写的轻量级 Windows 多显示器配置切换工具。无需 .NET 或 WebView 运行时，单个约 2.5 MB 的原生可执行文件即可提供交互式 2D 拓扑编辑器、按配置自动切换音频输出、单屏 DPI 缩放、全局快捷键以及零空闲 CPU 占用的系统托盘驻留。
 
-<div align="center">
-  <img src="../assets/screenshots/main-dark.png" alt="DisplayDeck 主界面" width="88%" />
-</div>
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="../assets/screenshots/main-dark.png" alt="Dark Mode" width="100%" /></td>
+    <td align="center" width="50%"><img src="../assets/screenshots/main-light.png" alt="Light Mode" width="100%" /></td>
+  </tr>
+</table>
 
 ## 性能与资源占用
+
+<div align="center">
+  <img src="../assets/resource-chart.svg" alt="DisplayDeck Resource Footprint" width="100%" />
+</div>
 
 - **单文件体积**：**2.47 MB**（`2,593,280` 字节），无需 .NET 或 WebView2。
 - **托盘驻留内存 (`--minimized`)**：**约 37.1 MB** Working Set（最小化时自动释放内存）。
@@ -28,6 +35,10 @@
 - **下载**：前往 [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest) 获取 `DisplayDeck-windows-x64.zip`。
 
 ## 核心功能
+
+<div align="center">
+  <img src="../assets/workflow-cards.svg" alt="DisplayDeck Workflows" width="100%" />
+</div>
 
 - **完整显示配置 (Win32 CCD API)**：保存并恢复分辨率、刷新率 (Hz)、旋转方向、DPI 缩放 (`100%`–`250%`)、相对位置、主显示器以及单屏启用/禁用状态。
 - **交互式 2D 拓扑编辑器**：支持边缘磁吸拖动排列，界面内直接显示已禁用的显示器，双击即可重新启用。
