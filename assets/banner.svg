@@ -15,16 +15,16 @@
 
   <!-- Feature pills -->
   <g transform="translate(210, 156)" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">
-    <rect x="0" y="0" width="96" height="28" rx="6" fill="#1E1E22" stroke="#2E2E35"/>
-    <text x="48" y="19" fill="#ECEAE4" text-anchor="middle">~2.5 MB EXE</text>
+    <rect x="0" y="0" width="108" height="28" rx="6" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="54" y="14" fill="#ECEAE4" text-anchor="middle" dominant-baseline="central">~2.5 MB EXE</text>
 
-    <rect x="108" y="0" width="116" height="28" rx="6" fill="#1E1E22" stroke="#2E2E35"/>
-    <text x="166" y="19" fill="#ECEAE4" text-anchor="middle">Zero .NET / WebView</text>
+    <rect x="120" y="0" width="160" height="28" rx="6" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="200" y="14" fill="#ECEAE4" text-anchor="middle" dominant-baseline="central">Zero .NET / WebView</text>
 
-    <rect x="236" y="0" width="128" height="28" rx="6" fill="#1E1E22" stroke="#2E2E35"/>
-    <text x="300" y="19" fill="#ECEAE4" text-anchor="middle">2D Visual Editor</text>
+    <rect x="292" y="0" width="136" height="28" rx="6" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="360" y="14" fill="#ECEAE4" text-anchor="middle" dominant-baseline="central">2D Visual Editor</text>
 
-    <rect x="376" y="0" width="120" height="28" rx="6" fill="#1E1E22" stroke="#E86A33"/>
-    <text x="436" y="19" fill="#E86A33" text-anchor="middle">GPL-3.0-or-later</text>
+    <rect x="440" y="0" width="134" height="28" rx="6" fill="#1E1E22" stroke="#E86A33"/>
+    <text x="507" y="14" fill="#E86A33" text-anchor="middle" dominant-baseline="central">GPL-3.0-or-later</text>
   </g>
 </svg>
