@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new feature or improvement for DisplayDeck
+title: "[Feature]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the real multi-monitor workflow or pain point.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe how the feature should work in DisplayDeck.
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Verification
+      options:
+        - label: I searched existing issues and confirmed this feature has not already been requested.
+          required: true
