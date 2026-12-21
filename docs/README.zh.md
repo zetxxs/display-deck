@@ -20,6 +20,13 @@
   <img src="../assets/screenshots/main-dark.png" alt="DisplayDeck 主界面" width="88%" />
 </div>
 
+## 性能与资源占用
+
+- **单文件体积**：**2.47 MB**（`2,593,280` 字节），无需 .NET 或 WebView2。
+- **托盘驻留内存 (`--minimized`)**：**约 37.1 MB** Working Set（最小化时自动释放内存）。
+- **空闲 CPU 占用**：**0%**（事件驱动阻塞监听，无轮询、无后台渲染）。
+- **下载**：前往 [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest) 获取 `DisplayDeck-windows-x64.zip`。
+
 ## 核心功能
 
 - **完整显示配置 (Win32 CCD API)**：保存并恢复分辨率、刷新率 (Hz)、旋转方向、DPI 缩放 (`100%`–`250%`)、相对位置、主显示器以及单屏启用/禁用状态。

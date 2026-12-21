@@ -20,6 +20,13 @@
   <img src="../assets/screenshots/main-dark.png" alt="DisplayDeck Oberfläche" width="88%" />
 </div>
 
+## Leistung & Ressourcenverbrauch
+
+- **Einzelne `.exe`-Datei**: **2,47 MB** (`2.593.280` Bytes), ohne .NET oder WebView2.
+- **RAM im Tray (`--minimized`)**: **~37,1 MB** Working Set (automatische Speicherbereinigung).
+- **CPU im Leerlauf**: **0 %** (ereignisgesteuert, kein Polling).
+- **Download**: `DisplayDeck-windows-x64.zip` unter [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest).
+
 ## Funktionen
 
 - **Vollständige Anzeigeprofile (Win32 CCD API)**: Auflösung, Bildwiederholrate (Hz), Drehung, DPI-Skalierung (`100%`–`250%`), Position, Hauptanzeige und Aktivieren/Deaktivieren einzelner Monitore.

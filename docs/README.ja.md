@@ -20,6 +20,13 @@
   <img src="../assets/screenshots/main-dark.png" alt="DisplayDeck メイン画面" width="88%" />
 </div>
 
+## パフォーマンスとリソース消費
+
+- **単一実行ファイル**: **2.47 MB** (`2,593,280` バイト)、.NET・WebView2 不要。
+- **トレイ常駐時メモリ (`--minimized`)**: **約 37.1 MB** Working Set（最小化時に自動トリム）。
+- **待機時 CPU**: **0%**（イベント駆動、ポーリングなし）。
+- **ダウンロード**: [GitHub Releases](https://github.com/zetxxs/display-deck/releases/latest) から `DisplayDeck-windows-x64.zip` を取得。
+
 ## 主な機能
 
 - **完全なディスプレイプロファイル (Win32 CCD API)**: 解像度、リフレッシュレート (Hz)、回転、DPI スケール (`100%`–`250%`)、相対座標、メインモニター、個別モニターのオン/オフを保存・復元。
