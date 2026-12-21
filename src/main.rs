@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio;
+mod autostart;
+mod display;
+mod hotkeys;
+mod icons;
+mod profile;
+mod tray;
+mod ui;
+
+use crate::hotkeys::{HotkeyAction, HotkeyManager};
+use crate::profile::DisplayProfile;
+use crate::tray::{
+    TrayManager, ACTION_CLONE_ALL, ACTION_EXTEND_ALL, ACTION_NEXT_PROFILE, ACTION_OFF,
+    ACTION_QUICK_SAVE, ACTION_QUIT, ACTION_SHOW, ACTION_SOLO_PRIMARY, PROFILE_PREFIX,
+};
+use crate::ui::{AppEvent, DisplayDeckApp};
+use crossbeam_channel::{select, unbounded};
+use eframe::egui::{IconData, ViewportBuilder};
+use global_hotkey::GlobalHotKeyEvent;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tray_icon::menu::MenuEvent;
+use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+
+pub fn trim_process_memory() {
+    unsafe {
+        use windows::Win32::System::Memory::{
+            SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let _ = SetProcessWorkingSetSizeEx(
+            GetCurrentProcess(),
+            usize::MAX,
+            usize::MAX,
+            SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+        );
+    }
+}
+
+pub fn show_main_window_native() {
+    unsafe {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+        };
+        if let Ok(hwnd) = FindWindowW(None, w!("DisplayDeck")) {
+            if !hwnd.0.is_null() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
+fn acquire_single_instance_or_focus() -> Option<windows::Win32::Foundation::HANDLE> {
+    unsafe {
+        use windows::core::w;
+        use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows::Win32::System::Threading::CreateMutexW;
+
+        let handle =
+            CreateMutexW(None, false, w!("Local\\DisplayDeck_SingleInstance_Mutex")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+            show_main_window_native();
+            return None;
+        }
+        Some(handle)
+    }
+}
+
+fn attach_parent_console_if_needed() {
+    #[cfg(not(debug_assertions))]
+    unsafe {
+        use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+fn handle_cli_if_present() -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return None;
+    }
+
+    let mut start_minimized = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--minimized" => {
+                start_minimized = true;
+                i += 1;
+            }
+            "--help" | "-h" => {
+                attach_parent_console_if_needed();
+                println!(
+                    "DisplayDeck - Gestor moderno de perfiles de monitores\n\n\
+                     Uso:\n  \
+                     display-deck.exe                 Abre la interfaz gráfica\n  \
+                     display-deck.exe --minimized     Inicia oculto en la bandeja del sistema\n  \
+                     display-deck.exe --list          Lista los perfiles guardados\n  \
+                     display-deck.exe --apply <name>  Aplica un perfil por nombre o ID\n  \
+                     display-deck.exe --save <name>   Guarda el layout actual como perfil\n  \
+                     display-deck.exe --off           Apaga todos los monitores\n  \
+                     display-deck.exe --help          Muestra esta ayuda"
+                );
+                return Some(0);
+            }
+            "--list" => {
+                attach_parent_console_if_needed();
+                match profile::load_all_profiles() {
+                    Ok(profiles) => {
+                        if profiles.is_empty() {
+                            println!("No hay perfiles guardados.");
+                        } else {
+                            for p in profiles {
+                                let hk = p
+                                    .hotkey
+                                    .as_ref()
+                                    .map(|h| format!(" [{}]", h.display_label()))
+                                    .unwrap_or_default();
+                                println!(
+                                    "- {}{} ({}/{} activos)",
+                                    p.name,
+                                    hk,
+                                    p.active_monitor_count(),
+                                    p.total_monitor_count()
+                                );
+                            }
+                        }
+                        return Some(0);
+                    }
+                    Err(e) => {
+                        eprintln!("Error: {e}");
+                        return Some(1);
+                    }
+                }
+            }
+            "--apply" => {
+                attach_parent_console_if_needed();
+                let Some(target) = args.get(i + 1) else {
+                    eprintln!("Falta el nombre del perfil después de --apply");
+                    return Some(1);
+                };
+                match profile::load_all_profiles() {
+                    Ok(profiles) => {
+                        let found = profiles.iter().find(|p| {
+                            p.name.eq_ignore_ascii_case(target) || p.id.eq_ignore_ascii_case(target)
+                        });
+                        if let Some(p) = found {
+                            match display::apply_profile(p) {
+                                Ok(()) => {
+                                    if let Some(ref dev_id) = p.audio_device_id {
+                                        let _ = audio::set_default_playback_device(dev_id);
+                                    }
+                                    println!("Perfil '{}' aplicado.", p.name);
+                                    return Some(0);
+                                }
+                                Err(e) => {
+                                    eprintln!("Error al aplicar perfil: {e}");
+                                    return Some(1);
+                                }
+                            }
+                        } else {
+                            eprintln!("No se encontró ningún perfil llamado '{target}'.");
+                            return Some(1);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Error: {e}");
+                        return Some(1);
+                    }
+                }
+            }
+            "--save" => {
+                attach_parent_console_if_needed();
+                let Some(name) = args.get(i + 1) else {
+                    eprintln!("Falta el nombre del perfil después de --save");
+                    return Some(1);
+                };
+                match display::capture_current_config() {
+                    Ok(cfg) => {
+                        let prof = DisplayProfile {
+                            id: profile::generate_profile_id(name),
+                            name: name.clone(),
+                            hotkey: None,
+                            created_at_unix: profile::now_unix(),
+                            monitors: cfg.monitors,
+                            adapters: cfg.adapters,
+                            paths: cfg.paths,
+                            modes: cfg.modes,
+                            audio_device_id: None,
+                            audio_device_name: None,
+                        };
+                        match profile::save_profile(&prof) {
+                            Ok(()) => {
+                                println!("Perfil '{}' guardado.", prof.name);
+                                return Some(0);
+                            }
+                            Err(e) => {
+                                eprintln!("Error: {e}");
+                                return Some(1);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Error: {e}");
+                        return Some(1);
+                    }
+                }
+            }
+            "--off" => {
+                display::turn_off_monitors();
+                std::thread::sleep(Duration::from_millis(500));
+                return Some(0);
+            }
+            other => {
+                attach_parent_console_if_needed();
+                eprintln!("Argumento desconocido: {other}. Usa --help para ver opciones.");
+                return Some(1);
+            }
+        }
+    }
+
+    if start_minimized {
+        return None;
+    }
+    None
+}
+
+fn main() -> eframe::Result<()> {
+    if let Some(exit_code) = handle_cli_if_present() {
+        std::process::exit(exit_code);
+    }
+
+    let _single_instance = match acquire_single_instance_or_focus() {
+        Some(h) => h,
+        None => std::process::exit(0),
+    };
+
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
+
+    let mut settings = profile::load_settings();
+    settings.start_with_windows = autostart::is_enabled();
+    let shared_settings = Arc::new(Mutex::new(settings.clone()));
+
+    let profiles = profile::load_all_profiles().unwrap_or_default();
+    let shared_profiles = Arc::new(Mutex::new(profiles.clone()));
+    let last_applied_profile_id = Arc::new(Mutex::new(None::<String>));
+    let window_visible = Arc::new(AtomicBool::new(!start_minimized));
+
+    let mut hotkey_manager = HotkeyManager::new().ok();
+    if let Some(hm) = &mut hotkey_manager {
+        let _ = hm.sync_all(&profiles, &settings);
+    }
+
+    let tray_manager = TrayManager::new(&profiles).ok();
+
+    let (event_tx, event_rx) = unbounded::<AppEvent>();
+    let (rgba, w, h) = tray::generate_icon_rgba();
+    let icon = IconData {
+        rgba,
+        width: w,
+        height: h,
+    };
+
+    let viewport = ViewportBuilder::default()
+        .with_title("DisplayDeck")
+        .with_decorations(false)
+        .with_inner_size([960.0, 630.0])
+        .with_min_inner_size([760.0, 520.0])
+        .with_visible(!start_minimized)
+        .with_icon(icon);
+
+    let native_options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    let shared_for_bg = Arc::clone(&shared_profiles);
+    let settings_for_bg = Arc::clone(&shared_settings);
+    let settings_for_ui = Arc::clone(&shared_settings);
+    let last_id_for_bg = Arc::clone(&last_applied_profile_id);
+    let last_id_for_ui = Arc::clone(&last_applied_profile_id);
+    let visible_for_bg = Arc::clone(&window_visible);
+    let visible_for_ui = Arc::clone(&window_visible);
+
+    if start_minimized {
+        trim_process_memory();
+    }
+
+    eframe::run_native(
+        "DisplayDeck",
+        native_options,
+        Box::new(move |cc| {
+            let egui_ctx = cc.egui_ctx.clone();
+            let tx = event_tx.clone();
+            let tx_hotplug = event_tx.clone();
+            let ctx_hotplug = cc.egui_ctx.clone();
+            let vis_hotplug = Arc::clone(&visible_for_bg);
+
+            display::spawn_display_change_watcher(move || {
+                if vis_hotplug.load(Ordering::Relaxed) {
+                    let _ = tx_hotplug.send(AppEvent::DisplayTopologyChanged);
+                    ctx_hotplug.request_repaint();
+                }
+            });
+
+            let profiles_bg = Arc::clone(&shared_for_bg);
+            let settings_bg = Arc::clone(&settings_for_bg);
+            let last_bg = Arc::clone(&last_id_for_bg);
+            let vis_bg = Arc::clone(&visible_for_bg);
+
+            // Event-driven listener: blocks with 0% CPU until a tray or hotkey event arrives.
+            std::thread::spawn(move || {
+                let menu_rx = MenuEvent::receiver();
+                let tray_rx = TrayIconEvent::receiver();
+                let hk_rx = GlobalHotKeyEvent::receiver();
+
+                let handle_profile_trigger = |pid: &str| {
+                    *last_bg.lock().unwrap() = Some(pid.to_string());
+                    if vis_bg.load(Ordering::Relaxed) {
+                        let _ = tx.send(AppEvent::ApplyProfileById(pid.to_string()));
+                        egui_ctx.request_repaint();
+                    } else {
+                        let prof = {
+                            let guard = profiles_bg.lock().unwrap();
+                            guard.iter().find(|p| p.id == pid).cloned()
+                        };
+                        if let Some(p) = prof {
+                            if display::apply_profile(&p).is_ok() {
+                                if let Some(ref dev_id) = p.audio_device_id {
+                                    let _ = audio::set_default_playback_device(dev_id);
+                                }
+                            }
+                        }
+                    }
+                };
+
+                let handle_next_profile = || {
+                    let next_pid = {
+                        let guard = profiles_bg.lock().unwrap();
+                        if guard.is_empty() {
+                            None
+                        } else {
+                            let last = last_bg.lock().unwrap().clone();
+                            let next_idx = last
+                                .and_then(|lid| guard.iter().position(|p| p.id == lid))
+                                .map(|i| (i + 1) % guard.len())
+                                .unwrap_or(0);
+                            Some(guard[next_idx].id.clone())
+                        }
+                    };
+                    if let Some(pid) = next_pid {
+                        handle_profile_trigger(&pid);
+                    }
+                };
+
+                let handle_turn_off = || {
+                    if vis_bg.load(Ordering::Relaxed) {
+                        let _ = tx.send(AppEvent::TurnOffMonitors);
+                        egui_ctx.request_repaint();
+                    } else {
+                        display::turn_off_monitors();
+                    }
+                };
+
+                loop {
+                    select! {
+                        recv(menu_rx) -> msg => {
+                            if let Ok(ev) = msg {
+                                let id = ev.id.0.as_str();
+                                if id == ACTION_SHOW {
+                                    vis_bg.store(true, Ordering::Relaxed);
+                                    show_main_window_native();
+                                    let _ = tx.send(AppEvent::ShowWindow);
+                                    egui_ctx.request_repaint();
+                                } else if id == ACTION_QUICK_SAVE {
+                                    vis_bg.store(true, Ordering::Relaxed);
+                                    show_main_window_native();
+                                    let _ = tx.send(AppEvent::QuickSave);
+                                    egui_ctx.request_repaint();
+                                } else if id == ACTION_SOLO_PRIMARY {
+                                    if vis_bg.load(Ordering::Relaxed) {
+                                        let _ = tx.send(AppEvent::SoloPrimary);
+                                        egui_ctx.request_repaint();
+                                    } else {
+                                        let _ = display::apply_solo_primary();
+                                    }
+                                } else if id == ACTION_EXTEND_ALL {
+                                    if vis_bg.load(Ordering::Relaxed) {
+                                        let _ = tx.send(AppEvent::ExtendAll);
+                                        egui_ctx.request_repaint();
+                                    } else {
+                                        let _ = display::apply_extend_all();
+                                    }
+                                } else if id == ACTION_CLONE_ALL {
+                                    if vis_bg.load(Ordering::Relaxed) {
+                                        let _ = tx.send(AppEvent::CloneAll);
+                                        egui_ctx.request_repaint();
+                                    } else {
+                                        let _ = display::apply_clone_all();
+                                    }
+                                } else if id == ACTION_OFF {
+                                    handle_turn_off();
+                                } else if id == ACTION_NEXT_PROFILE {
+                                    handle_next_profile();
+                                } else if id == ACTION_QUIT {
+                                    if !vis_bg.load(Ordering::Relaxed) {
+                                        std::process::exit(0);
+                                    }
+                                    let _ = tx.send(AppEvent::QuitApp);
+                                    egui_ctx.request_repaint();
+                                } else if let Some(pid) = id.strip_prefix(PROFILE_PREFIX) {
+                                    handle_profile_trigger(pid);
+                                }
+                            }
+                        }
+                        recv(tray_rx) -> msg => {
+                            if let Ok(
+                                TrayIconEvent::Click {
+                                    button: MouseButton::Left,
+                                    button_state: MouseButtonState::Up,
+                                    ..
+                                }
+                                | TrayIconEvent::DoubleClick {
+                                    button: MouseButton::Left,
+                                    ..
+                                },
+                            ) = msg
+                            {
+                                vis_bg.store(true, Ordering::Relaxed);
+                                show_main_window_native();
+                                let _ = tx.send(AppEvent::ShowWindow);
+                                egui_ctx.request_repaint();
+                            }
+                        }
+                        recv(hk_rx) -> msg => {
+                            if let Ok(ev) = msg {
+                                if ev.state == global_hotkey::HotKeyState::Pressed {
+                                    let profs = profiles_bg.lock().unwrap().clone();
+                                    let sets = settings_bg.lock().unwrap().clone();
+                                    if let Some(act) = hotkeys::resolve_hotkey_action(ev.id, &profs, &sets) {
+                                        match act {
+                                            HotkeyAction::ApplyProfile(pid) => handle_profile_trigger(&pid),
+                                            HotkeyAction::NextProfile => handle_next_profile(),
+                                            HotkeyAction::TurnOffMonitors => handle_turn_off(),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+            let app = DisplayDeckApp::new(
+                cc,
+                shared_profiles,
+                settings_for_ui,
+                hotkey_manager,
+                tray_manager,
+                event_rx,
+                visible_for_ui,
+                last_id_for_ui,
+            );
+            if start_minimized {
+                trim_process_memory();
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}

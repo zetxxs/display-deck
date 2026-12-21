@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="220" viewBox="0 0 960 220" fill="none">
+  <rect width="960" height="220" rx="14" fill="#141416"/>
+  <rect x="0.5" y="0.5" width="959" height="219" rx="13.5" stroke="#26262C"/>
+  <rect x="0" y="36" width="5" height="148" rx="2.5" fill="#E86A33"/>
+
+  <!-- Dual monitor hardware mark -->
+  <g transform="translate(64, 52)">
+    <rect x="34" y="8" width="76" height="58" rx="8" fill="#1E1E22" stroke="#E86A33" stroke-width="3.5"/>
+    <rect x="6" y="34" width="84" height="64" rx="8" fill="#121215" stroke="#ECEAE4" stroke-width="3.5"/>
+    <path d="M36 108h24M48 98v10" stroke="#9B9992" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+
+  <text x="210" y="96" fill="#ECEAE4" font-family="Segoe UI, Arial, sans-serif" font-size="44" font-weight="700" letter-spacing="-0.5">DisplayDeck</text>
+  <text x="210" y="134" fill="#9B9992" font-family="Segoe UI, Arial, sans-serif" font-size="18">Native Rust Multi-Monitor Profile Switcher for Windows 10 &amp; 11</text>
+
+  <!-- Feature pills -->
+  <g transform="translate(210, 156)" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">
+    <rect x="0" y="0" width="96" height="28" rx="6" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="48" y="19" fill="#ECEAE4" text-anchor="middle">~2.5 MB EXE</text>
+
+    <rect x="108" y="0" width="116" height="28" rx="6" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="166" y="19" fill="#ECEAE4" text-anchor="middle">Zero .NET / WebView</text>
+
+    <rect x="236" y="0" width="128" height="28" rx="6" fill="#1E1E22" stroke="#2E2E35"/>
+    <text x="300" y="19" fill="#ECEAE4" text-anchor="middle">2D Visual Editor</text>
+
+    <rect x="376" y="0" width="120" height="28" rx="6" fill="#1E1E22" stroke="#E86A33"/>
+    <text x="436" y="19" fill="#E86A33" text-anchor="middle">GPL-3.0-or-later</text>
+  </g>
+</svg>

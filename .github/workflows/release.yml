@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Package portable archive & SHA256
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\display-deck.exe dist\display-deck.exe
+          Copy-Item LICENSE dist\LICENSE
+          Copy-Item README.md dist\README.md
+          Compress-Archive -Path dist\* -DestinationPath DisplayDeck-windows-x64.zip -Force
+          $hash = (Get-FileHash DisplayDeck-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  DisplayDeck-windows-x64.zip" | Out-File -Encoding ascii SHA256SUMS.txt
+      - name: Upload GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            DisplayDeck-windows-x64.zip
+            SHA256SUMS.txt
+          generate_release_notes: true

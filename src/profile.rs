@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseBehavior {
+    #[default]
+    Ask,
+    MinimizeToTray,
+    Exit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppSettings {
+    #[serde(default)]
+    pub start_with_windows: bool,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub close_behavior: CloseBehavior,
+    #[serde(default)]
+    pub start_minimized: bool,
+    #[serde(default = "default_accent")]
+    pub accent_color: String,
+    #[serde(default)]
+    pub light_mode: bool,
+    #[serde(default)]
+    pub next_profile_hotkey: Option<HotkeyBinding>,
+    #[serde(default)]
+    pub turn_off_hotkey: Option<HotkeyBinding>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_accent() -> String {
+    "orange".to_string()
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            start_with_windows: false,
+            close_to_tray: true,
+            close_behavior: CloseBehavior::Ask,
+            start_minimized: false,
+            accent_color: default_accent(),
+            light_mode: false,
+            next_profile_hotkey: None,
+            turn_off_hotkey: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotkeyBinding {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub super_key: bool,
+    pub key: String,
+}
+
+impl HotkeyBinding {
+    pub fn display_label(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        if self.super_key {
+            parts.push("Win");
+        }
+        let key_label = pretty_key_name(&self.key);
+        let mut out = parts.join(" + ");
+        if !out.is_empty() {
+            out.push_str(" + ");
+        }
+        out.push_str(&key_label);
+        out
+    }
+}
+
+fn pretty_key_name(key: &str) -> String {
+    if let Some(rest) = key.strip_prefix("Digit") {
+        return rest.to_string();
+    }
+    if let Some(rest) = key.strip_prefix("Key") {
+        return rest.to_string();
+    }
+    if let Some(rest) = key.strip_prefix("Numpad") {
+        return format!("Num {rest}");
+    }
+    key.to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MonitorSummary {
+    pub index: usize,
+    pub friendly_name: String,
+    pub device_path: String,
+    pub adapter_path: String,
+    #[serde(default)]
+    pub source_id: u32,
+    #[serde(default)]
+    pub target_id: u32,
+    #[serde(default)]
+    pub gdi_device_name: String,
+    pub active: bool,
+    pub is_primary: bool,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: f64,
+    pub rotation_deg: u32,
+    #[serde(default)]
+    pub dpi_scale_percent: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LuidData {
+    pub low_part: u32,
+    pub high_part: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdapterMapping {
+    pub luid: LuidData,
+    pub adapter_device_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RationalData {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PointLData {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RectLData {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Region2DData {
+    pub cx: u32,
+    pub cy: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathSourceData {
+    pub adapter_id: LuidData,
+    pub id: u32,
+    pub mode_info_idx: u32,
+    pub status_flags: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathTargetData {
+    pub adapter_id: LuidData,
+    pub id: u32,
+    pub mode_info_idx: u32,
+    pub output_technology: i32,
+    pub rotation: i32,
+    pub scaling: i32,
+    pub refresh_rate: RationalData,
+    pub scan_line_ordering: i32,
+    pub target_available: bool,
+    pub status_flags: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathInfoData {
+    pub source_info: PathSourceData,
+    pub target_info: PathTargetData,
+    pub flags: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ModePayload {
+    Source {
+        width: u32,
+        height: u32,
+        pixel_format: i32,
+        position: PointLData,
+    },
+    Target {
+        pixel_rate: u64,
+        h_sync_freq: RationalData,
+        v_sync_freq: RationalData,
+        active_size: Region2DData,
+        total_size: Region2DData,
+        video_standard: u32,
+        scan_line_ordering: i32,
+    },
+    DesktopImage {
+        path_source_size: PointLData,
+        desktop_image_region: RectLData,
+        desktop_image_clip: RectLData,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModeInfoData {
+    pub info_type: i32,
+    pub id: u32,
+    pub adapter_id: LuidData,
+    pub payload: ModePayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DisplayProfile {
+    pub id: String,
+    pub name: String,
+    pub hotkey: Option<HotkeyBinding>,
+    pub created_at_unix: u64,
+    pub monitors: Vec<MonitorSummary>,
+    pub adapters: Vec<AdapterMapping>,
+    pub paths: Vec<PathInfoData>,
+    pub modes: Vec<ModeInfoData>,
+    #[serde(default)]
+    pub audio_device_id: Option<String>,
+    #[serde(default)]
+    pub audio_device_name: Option<String>,
+}
+
+impl DisplayProfile {
+    pub fn active_monitor_count(&self) -> usize {
+        self.monitors.iter().filter(|m| m.active).count()
+    }
+
+    pub fn total_monitor_count(&self) -> usize {
+        self.monitors.len()
+    }
+}
+
+pub fn app_data_dir() -> PathBuf {
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        PathBuf::from(appdata).join("DisplayDeck")
+    } else if let Some(home) = std::env::var_os("USERPROFILE") {
+        PathBuf::from(home).join(".display-deck")
+    } else {
+        PathBuf::from("DisplayDeckData")
+    }
+}
+
+pub fn profiles_dir() -> PathBuf {
+    app_data_dir().join("profiles")
+}
+
+pub fn settings_path() -> PathBuf {
+    app_data_dir().join("settings.json")
+}
+
+pub fn ensure_dirs() -> Result<(), String> {
+    fs::create_dir_all(profiles_dir())
+        .map_err(|e| format!("No se pudo crear el directorio de perfiles: {e}"))
+}
+
+pub fn load_settings() -> AppSettings {
+    let path = settings_path();
+    let Ok(bytes) = fs::read(path) else {
+        return AppSettings::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    ensure_dirs()?;
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("Error al serializar configuración: {e}"))?;
+    fs::write(settings_path(), json)
+        .map_err(|e| format!("Error al guardar configuración: {e}"))
+}
+
+pub fn load_all_profiles() -> Result<Vec<DisplayProfile>, String> {
+    load_profiles_from_dir(&profiles_dir())
+}
+
+pub fn load_profiles_from_dir(dir: &Path) -> Result<Vec<DisplayProfile>, String> {
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("No se pudo leer la carpeta de perfiles: {e}"))?;
+    let mut profiles = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(content) = fs::read_to_string(&path) {
+            if let Ok(profile) = serde_json::from_str::<DisplayProfile>(&content) {
+                profiles.push(profile);
+            }
+        }
+    }
+    profiles.sort_by(|a, b| a.created_at_unix.cmp(&b.created_at_unix).then_with(|| a.name.cmp(&b.name)));
+    Ok(profiles)
+}
+
+pub fn save_profile(profile: &DisplayProfile) -> Result<(), String> {
+    ensure_dirs()?;
+    save_profile_to_dir(profile, &profiles_dir())
+}
+
+pub fn save_profile_to_dir(profile: &DisplayProfile, dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("No se pudo crear carpeta de perfiles: {e}"))?;
+    let file_path = dir.join(format!("{}.json", profile.id));
+    let json = serde_json::to_string_pretty(profile)
+        .map_err(|e| format!("Error al serializar perfil: {e}"))?;
+    fs::write(file_path, json).map_err(|e| format!("Error al escribir perfil: {e}"))
+}
+
+pub fn delete_profile(profile_id: &str) -> Result<(), String> {
+    let file_path = profiles_dir().join(format!("{profile_id}.json"));
+    if file_path.exists() {
+        fs::remove_file(file_path)
+            .map_err(|e| format!("No se pudo eliminar el perfil: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn generate_profile_id(name: &str) -> String {
+    let slug: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let slug = if slug.is_empty() {
+        "perfil".to_string()
+    } else {
+        slug.chars().take(28).collect()
+    };
+    let ts = now_unix();
+    format!("{slug}-{ts}")
+}
+
+pub fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn duplicate_profile(source: &DisplayProfile) -> DisplayProfile {
+    let new_name = format!("{} (copia)", source.name);
+    DisplayProfile {
+        id: generate_profile_id(&new_name),
+        name: new_name,
+        hotkey: None,
+        created_at_unix: now_unix(),
+        monitors: source.monitors.clone(),
+        adapters: source.adapters.clone(),
+        paths: source.paths.clone(),
+        modes: source.modes.clone(),
+        audio_device_id: source.audio_device_id.clone(),
+        audio_device_name: source.audio_device_name.clone(),
+    }
+}
+
+pub fn export_profiles_to_file(profiles: &[DisplayProfile], path: &Path) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(profiles)
+        .map_err(|e| format!("Error al serializar perfiles: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("No se pudo escribir el archivo: {e}"))
+}
+
+pub fn import_profiles_from_file(path: &Path) -> Result<Vec<DisplayProfile>, String> {
+    let content = fs::read_to_string(path)
+        .map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
+    if let Ok(list) = serde_json::from_str::<Vec<DisplayProfile>>(&content) {
+        return Ok(list);
+    }
+    if let Ok(single) = serde_json::from_str::<DisplayProfile>(&content) {
+        return Ok(vec![single]);
+    }
+    Err("El archivo no contiene perfiles válidos de DisplayDeck".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkey_display_label_formats_cleanly() {
+        let hk = HotkeyBinding {
+            ctrl: true,
+            alt: true,
+            shift: false,
+            super_key: false,
+            key: "Digit1".to_string(),
+        };
+        assert_eq!(hk.display_label(), "Ctrl + Alt + 1");
+
+        let hk2 = HotkeyBinding {
+            ctrl: false,
+            alt: false,
+            shift: true,
+            super_key: true,
+            key: "F10".to_string(),
+        };
+        assert_eq!(hk2.display_label(), "Shift + Win + F10");
+    }
+
+    #[test]
+    fn profile_json_roundtrip_works() {
+        let profile = DisplayProfile {
+            id: "test-123".to_string(),
+            name: "Trabajo Dual".to_string(),
+            hotkey: Some(HotkeyBinding {
+                ctrl: true,
+                alt: false,
+                shift: true,
+                super_key: false,
+                key: "KeyW".to_string(),
+            }),
+            created_at_unix: 1700000000,
+            monitors: vec![MonitorSummary {
+                index: 1,
+                friendly_name: "LG UltraGear".to_string(),
+                device_path: "\\\\?\\DISPLAY#GSM5B7F".to_string(),
+                adapter_path: "\\\\?\\PCI#VEN_10DE".to_string(),
+                source_id: 0,
+                target_id: 1,
+                gdi_device_name: "\\\\.\\DISPLAY1".to_string(),
+                active: true,
+                is_primary: true,
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                refresh_hz: 144.0,
+                rotation_deg: 0,
+                dpi_scale_percent: 100,
+            }],
+            adapters: vec![AdapterMapping {
+                luid: LuidData {
+                    low_part: 42,
+                    high_part: 0,
+                },
+                adapter_device_path: "\\\\?\\PCI#VEN_10DE".to_string(),
+            }],
+            paths: vec![],
+            modes: vec![],
+            audio_device_id: None,
+            audio_device_name: None,
+        };
+
+        let temp_dir = std::env::temp_dir().join(format!("display_deck_test_{}", now_unix()));
+        save_profile_to_dir(&profile, &temp_dir).expect("save should succeed");
+        let loaded = load_profiles_from_dir(&temp_dir).expect("load should succeed");
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0], profile);
+    }
+
+    #[test]
+    fn export_and_import_profiles_roundtrip() {
+        let profile = DisplayProfile {
+            id: "exp-1".to_string(),
+            name: "TV".to_string(),
+            hotkey: None,
+            created_at_unix: 1700000001,
+            monitors: vec![],
+            adapters: vec![],
+            paths: vec![],
+            modes: vec![],
+            audio_device_id: Some("dev-1".to_string()),
+            audio_device_name: Some("HDMI TV".to_string()),
+        };
+        let path = std::env::temp_dir().join(format!("display_deck_exp_{}.json", now_unix()));
+        export_profiles_to_file(std::slice::from_ref(&profile), &path).expect("export ok");
+        let imported = import_profiles_from_file(&path).expect("import ok");
+        let _ = fs::remove_file(&path);
+        assert_eq!(imported, vec![profile]);
+    }
+}

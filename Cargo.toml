@@ -1,0 +1,44 @@
+[package]
+name = "display-deck"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Lightweight, modern Windows multi-monitor profile switcher with global hotkeys and system tray"
+authors = ["DisplayDeck"]
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow"] }
+egui_extras = { version = "0.31", features = ["svg"] }
+tray-icon = "0.19"
+global-hotkey = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+crossbeam-channel = "0.5"
+windows-core = "0.58"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Devices_Display",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Registry",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+    "Win32_System_Memory",
+    "Win32_Security",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_Devices_FunctionDiscovery",
+] }
+
+[build-dependencies]
+winres = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
