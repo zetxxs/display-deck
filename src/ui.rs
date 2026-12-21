@@ -2148,114 +2148,136 @@ impl DisplayDeckApp {
 
         ui.add_space(10.0);
 
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Resolución").size(12.5).color(pal.ink_secondary));
-            egui::ComboBox::from_id_salt(format!("res_combo_{idx}"))
-                .selected_text(format!("{} × {}", mon.width, mon.height))
-                .width(114.0)
-                .show_ui(ui, |ui| {
-                    if modes.is_empty() {
-                        for (w, h) in [(3840, 2160), (2560, 1440), (1920, 1080), (1600, 900), (1280, 720)] {
-                            if ui
-                                .selectable_label(mon.width == w && mon.height == h, format!("{w} × {h}"))
-                                .clicked()
-                            {
-                                self.working_monitors[idx].width = w;
-                                self.working_monitors[idx].height = h;
-                                self.has_unsaved_edits = true;
-                            }
-                        }
-                    } else {
-                        for opt in &modes {
-                            let selected = mon.width == opt.width && mon.height == opt.height;
-                            if ui
-                                .selectable_label(selected, format!("{} × {}", opt.width, opt.height))
-                                .clicked()
-                            {
-                                self.working_monitors[idx].width = opt.width;
-                                self.working_monitors[idx].height = opt.height;
-                                if let Some(&top_hz) = opt.refresh_rates.first() {
-                                    self.working_monitors[idx].refresh_hz = top_hz as f64;
-                                }
-                                self.has_unsaved_edits = true;
-                            }
-                        }
-                    }
-                });
-
-            ui.add_space(6.0);
-            ui.label(RichText::new("Frecuencia").size(12.5).color(pal.ink_secondary));
-            let current_hz = mon.refresh_hz.round() as u32;
-            let rates: Vec<u32> = modes
-                .iter()
-                .find(|m| m.width == mon.width && m.height == mon.height)
-                .map(|m| m.refresh_rates.clone())
-                .filter(|r| !r.is_empty())
-                .unwrap_or_else(|| vec![165, 144, 120, 75, 60]);
-
-            egui::ComboBox::from_id_salt(format!("hz_combo_{idx}"))
-                .selected_text(format!("{current_hz} Hz"))
-                .width(74.0)
-                .show_ui(ui, |ui| {
-                    for hz in rates {
-                        if ui
-                            .selectable_label(current_hz == hz, format!("{hz} Hz"))
-                            .clicked()
-                        {
-                            self.working_monitors[idx].refresh_hz = hz as f64;
-                            self.has_unsaved_edits = true;
-                        }
-                    }
-                });
-
-            ui.add_space(6.0);
-            ui.label(RichText::new("Orientación").size(12.5).color(pal.ink_secondary));
+        let tile_frame = || {
             egui::Frame::new()
                 .fill(pal.bg_chrome)
                 .stroke(Stroke::new(1.0_f32, pal.hairline))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(3, 2))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for deg in [0u32, 90, 180, 270] {
-                            let sel = mon.rotation_deg == deg;
-                            if ui.selectable_label(sel, format!("{deg}°")).clicked() && !sel {
-                                let was_portrait = mon.rotation_deg == 90 || mon.rotation_deg == 270;
-                                let now_portrait = deg == 90 || deg == 270;
-                                if was_portrait != now_portrait {
-                                    let w = self.working_monitors[idx].width;
-                                    let h = self.working_monitors[idx].height;
-                                    self.working_monitors[idx].width = h;
-                                    self.working_monitors[idx].height = w;
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 10))
+        };
+
+        // Row 1 of 2x2 Grid: Resolución | Frecuencia
+        ui.columns(2, |cols| {
+            tile_frame().show(&mut cols[0], |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Resolución").size(11.5).color(pal.ink_secondary));
+                ui.add_space(4.0);
+                let combo_w = ui.available_width();
+                egui::ComboBox::from_id_salt(format!("res_combo_{idx}"))
+                    .selected_text(format!("{} × {}", mon.width, mon.height))
+                    .width(combo_w)
+                    .show_ui(ui, |ui| {
+                        if modes.is_empty() {
+                            for (w, h) in [(3840, 2160), (2560, 1440), (1920, 1080), (1600, 900), (1280, 720)] {
+                                if ui
+                                    .selectable_label(mon.width == w && mon.height == h, format!("{w} × {h}"))
+                                    .clicked()
+                                {
+                                    self.working_monitors[idx].width = w;
+                                    self.working_monitors[idx].height = h;
+                                    self.has_unsaved_edits = true;
                                 }
-                                self.working_monitors[idx].rotation_deg = deg;
+                            }
+                        } else {
+                            for opt in &modes {
+                                let selected = mon.width == opt.width && mon.height == opt.height;
+                                if ui
+                                    .selectable_label(selected, format!("{} × {}", opt.width, opt.height))
+                                    .clicked()
+                                {
+                                    self.working_monitors[idx].width = opt.width;
+                                    self.working_monitors[idx].height = opt.height;
+                                    if let Some(&top_hz) = opt.refresh_rates.first() {
+                                        self.working_monitors[idx].refresh_hz = top_hz as f64;
+                                    }
+                                    self.has_unsaved_edits = true;
+                                }
+                            }
+                        }
+                    });
+            });
+
+            tile_frame().show(&mut cols[1], |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Frecuencia").size(11.5).color(pal.ink_secondary));
+                ui.add_space(4.0);
+                let current_hz = mon.refresh_hz.round() as u32;
+                let rates: Vec<u32> = modes
+                    .iter()
+                    .find(|m| m.width == mon.width && m.height == mon.height)
+                    .map(|m| m.refresh_rates.clone())
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or_else(|| vec![165, 144, 120, 75, 60]);
+                let combo_w = ui.available_width();
+                egui::ComboBox::from_id_salt(format!("hz_combo_{idx}"))
+                    .selected_text(format!("{current_hz} Hz"))
+                    .width(combo_w)
+                    .show_ui(ui, |ui| {
+                        for hz in rates {
+                            if ui
+                                .selectable_label(current_hz == hz, format!("{hz} Hz"))
+                                .clicked()
+                            {
+                                self.working_monitors[idx].refresh_hz = hz as f64;
                                 self.has_unsaved_edits = true;
                             }
                         }
                     });
-                });
+            });
+        });
 
-            ui.add_space(6.0);
-            ui.label(RichText::new("Escala").size(12.5).color(pal.ink_secondary));
-            let cur_dpi = if mon.dpi_scale_percent > 0 {
-                mon.dpi_scale_percent
-            } else {
-                100
-            };
-            egui::ComboBox::from_id_salt(format!("dpi_combo_{idx}"))
-                .selected_text(format!("{cur_dpi}%"))
-                .width(68.0)
-                .show_ui(ui, |ui| {
-                    for pct in [100u32, 125, 150, 175, 200, 225, 250] {
-                        if ui
-                            .selectable_label(cur_dpi == pct, format!("{pct}%"))
-                            .clicked()
-                        {
-                            self.working_monitors[idx].dpi_scale_percent = pct;
+        ui.add_space(8.0);
+
+        // Row 2 of 2x2 Grid: Orientación | Escala DPI
+        ui.columns(2, |cols| {
+            tile_frame().show(&mut cols[0], |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Orientación").size(11.5).color(pal.ink_secondary));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    for deg in [0u32, 90, 180, 270] {
+                        let sel = mon.rotation_deg == deg;
+                        if ui.selectable_label(sel, format!("{deg}°")).clicked() && !sel {
+                            let was_portrait = mon.rotation_deg == 90 || mon.rotation_deg == 270;
+                            let now_portrait = deg == 90 || deg == 270;
+                            if was_portrait != now_portrait {
+                                let w = self.working_monitors[idx].width;
+                                let h = self.working_monitors[idx].height;
+                                self.working_monitors[idx].width = h;
+                                self.working_monitors[idx].height = w;
+                            }
+                            self.working_monitors[idx].rotation_deg = deg;
                             self.has_unsaved_edits = true;
                         }
                     }
                 });
+            });
+
+            tile_frame().show(&mut cols[1], |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Escala DPI").size(11.5).color(pal.ink_secondary));
+                ui.add_space(4.0);
+                let cur_dpi = if mon.dpi_scale_percent > 0 {
+                    mon.dpi_scale_percent
+                } else {
+                    100
+                };
+                let combo_w = ui.available_width();
+                egui::ComboBox::from_id_salt(format!("dpi_combo_{idx}"))
+                    .selected_text(format!("{cur_dpi}%"))
+                    .width(combo_w)
+                    .show_ui(ui, |ui| {
+                        for pct in [100u32, 125, 150, 175, 200, 225, 250] {
+                            if ui
+                                .selectable_label(cur_dpi == pct, format!("{pct}%"))
+                                .clicked()
+                            {
+                                self.working_monitors[idx].dpi_scale_percent = pct;
+                                self.has_unsaved_edits = true;
+                            }
+                        }
+                    });
+            });
         });
     }
 
