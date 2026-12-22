@@ -4,12 +4,15 @@ use crate::audio::{self, AudioDevice};
 use crate::autostart;
 use crate::display::{self, CapturedDisplayConfig, ResolutionModes};
 use crate::hotkeys::HotkeyManager;
+use crate::i18n::{self, Language, Strings, LANGUAGE_CHOICES};
 use crate::icons;
 use crate::profile::{
     self, AppSettings, CloseBehavior, DisplayProfile, HotkeyBinding, MonitorSummary,
+    UpdateCheckFrequency,
 };
 use crate::tray::TrayManager;
-use crossbeam_channel::Receiver;
+use crate::updater::{self, ReleaseInfo, UpdateCheckResult};
+use crossbeam_channel::{Receiver, Sender};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily,
     FontId, Key, Layout, Margin, Pos2, Rect, ResizeDirection, RichText, Sense, Stroke, StrokeKind,
@@ -30,14 +33,31 @@ pub enum AppEvent {
     DisplayTopologyChanged,
     ApplyProfileById(String),
     TurnOffMonitors,
+    UpdateCheckFinished {
+        result: Result<UpdateCheckResult, String>,
+        auto_triggered: bool,
+    },
+    UpdateInstallFinished(Result<std::path::PathBuf, String>),
     QuitApp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SettingsTab {
     General,
+    Language,
     Hotkeys,
     Appearance,
+    Updates,
+}
+
+#[derive(Debug, Clone)]
+enum UpdateUiState {
+    Idle,
+    Checking,
+    UpToDate(Option<ReleaseInfo>),
+    Available(ReleaseInfo),
+    Downloading,
+    Error(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,11 +181,13 @@ pub struct DisplayDeckApp {
     pub live_config: Option<CapturedDisplayConfig>,
     pub hotkey_manager: Option<HotkeyManager>,
     pub tray_manager: Option<TrayManager>,
+    pub event_tx: Sender<AppEvent>,
     pub event_rx: Receiver<AppEvent>,
     pub window_visible: Arc<AtomicBool>,
     pub last_applied_profile_id: Arc<Mutex<Option<String>>>,
     pub should_quit: bool,
 
+    update_state: UpdateUiState,
     palette: Palette,
     selection: ViewSelection,
     working_monitors: Vec<MonitorSummary>,
@@ -189,71 +211,11 @@ pub struct DisplayDeckApp {
     hotkey_modal_target: Option<HotkeyTarget>,
     hotkey_draft: HotkeyBinding,
     hotkey_listening: bool,
+    hotkey_prev_down: [bool; 256],
 
     pending_revert: Option<PendingRevert>,
     toast: Option<ToastMessage>,
 }
-
-const HOTKEY_CHOICES: &[(&str, &str)] = &[
-    ("Digit1", "1"),
-    ("Digit2", "2"),
-    ("Digit3", "3"),
-    ("Digit4", "4"),
-    ("Digit5", "5"),
-    ("Digit6", "6"),
-    ("Digit7", "7"),
-    ("Digit8", "8"),
-    ("Digit9", "9"),
-    ("Digit0", "0"),
-    ("F1", "F1"),
-    ("F2", "F2"),
-    ("F3", "F3"),
-    ("F4", "F4"),
-    ("F5", "F5"),
-    ("F6", "F6"),
-    ("F7", "F7"),
-    ("F8", "F8"),
-    ("F9", "F9"),
-    ("F10", "F10"),
-    ("F11", "F11"),
-    ("F12", "F12"),
-    ("KeyA", "A"),
-    ("KeyB", "B"),
-    ("KeyC", "C"),
-    ("KeyD", "D"),
-    ("KeyE", "E"),
-    ("KeyF", "F"),
-    ("KeyG", "G"),
-    ("KeyH", "H"),
-    ("KeyI", "I"),
-    ("KeyJ", "J"),
-    ("KeyK", "K"),
-    ("KeyL", "L"),
-    ("KeyM", "M"),
-    ("KeyN", "N"),
-    ("KeyO", "O"),
-    ("KeyP", "P"),
-    ("KeyQ", "Q"),
-    ("KeyR", "R"),
-    ("KeyS", "S"),
-    ("KeyT", "T"),
-    ("KeyU", "U"),
-    ("KeyV", "V"),
-    ("KeyW", "W"),
-    ("KeyX", "X"),
-    ("KeyY", "Y"),
-    ("KeyZ", "Z"),
-    ("Numpad1", "Num 1"),
-    ("Numpad2", "Num 2"),
-    ("Numpad3", "Num 3"),
-    ("Numpad4", "Num 4"),
-    ("Numpad5", "Num 5"),
-    ("Numpad6", "Num 6"),
-    ("Numpad7", "Num 7"),
-    ("Numpad8", "Num 8"),
-    ("Numpad9", "Num 9"),
-    ("Numpad0", "Num 0"),
-];
 
 impl DisplayDeckApp {
     #[allow(clippy::too_many_arguments)]
@@ -263,13 +225,14 @@ impl DisplayDeckApp {
         shared_settings: Arc<Mutex<AppSettings>>,
         hotkey_manager: Option<HotkeyManager>,
         tray_manager: Option<TrayManager>,
+        event_tx: Sender<AppEvent>,
         event_rx: Receiver<AppEvent>,
         window_visible: Arc<AtomicBool>,
         last_applied_profile_id: Arc<Mutex<Option<String>>>,
     ) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        setup_fonts(&cc.egui_ctx);
         let settings = shared_settings.lock().unwrap().clone();
+        setup_fonts(&cc.egui_ctx, i18n::resolve_language(&settings.language));
         let palette = Palette::from_settings(&settings);
         apply_palette_theme(&cc.egui_ctx, &palette);
 
@@ -278,9 +241,14 @@ impl DisplayDeckApp {
         let (initial_selection, working_monitors, rename_buffer) = {
             let guard = shared_profiles.lock().unwrap();
             if let Some(first) = guard.first() {
+                let mons = if let Some(ref live) = live_config {
+                    display::merge_live_monitors_as_disabled(&first.monitors, &live.monitors)
+                } else {
+                    first.monitors.clone()
+                };
                 (
                     ViewSelection::Profile(first.id.clone()),
-                    first.monitors.clone(),
+                    mons,
                     first.name.clone(),
                 )
             } else {
@@ -298,17 +266,20 @@ impl DisplayDeckApp {
             Some(0)
         };
 
-        Self {
+        let auto_check = updater::should_auto_check(&settings, profile::now_unix());
+        let mut app = Self {
             shared_profiles,
             shared_settings,
             settings,
             live_config,
             hotkey_manager,
             tray_manager,
+            event_tx,
             event_rx,
             window_visible,
             last_applied_profile_id,
             should_quit: false,
+            update_state: UpdateUiState::Idle,
             palette,
             selection: initial_selection,
             working_monitors,
@@ -336,13 +307,19 @@ impl DisplayDeckApp {
                 key: "Digit1".to_string(),
             },
             hotkey_listening: false,
+            hotkey_prev_down: [false; 256],
             pending_revert: None,
             toast: None,
+        };
+        if auto_check {
+            app.start_update_check(&cc.egui_ctx, true);
         }
+        app
     }
 
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
         self.window_visible.store(false, Ordering::Relaxed);
+        self.available_modes_cache.clear();
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         crate::trim_process_memory();
     }
@@ -361,6 +338,14 @@ impl DisplayDeckApp {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         }
+    }
+
+    fn lang(&self) -> Language {
+        i18n::resolve_language(&self.settings.language)
+    }
+
+    fn s(&self) -> &'static Strings {
+        i18n::tr(self.lang())
     }
 
     fn show_toast(&mut self, text: impl Into<String>, is_error: bool) {
@@ -384,7 +369,11 @@ impl DisplayDeckApp {
             ViewSelection::Profile(id) => {
                 let guard = self.shared_profiles.lock().unwrap();
                 if let Some(p) = guard.iter().find(|p| &p.id == id) {
-                    self.working_monitors = p.monitors.clone();
+                    self.working_monitors = if let Some(ref live) = self.live_config {
+                        display::merge_live_monitors_as_disabled(&p.monitors, &live.monitors)
+                    } else {
+                        p.monitors.clone()
+                    };
                     self.rename_buffer = p.name.clone();
                 }
             }
@@ -398,11 +387,12 @@ impl DisplayDeckApp {
     }
 
     fn refresh_live(&mut self) {
+        self.audio_devices_cache = audio::list_playback_devices();
         match display::capture_current_config() {
             Ok(cfg) => {
                 self.live_config = Some(cfg);
                 self.available_modes_cache.clear();
-                if self.selection == ViewSelection::LiveState && !self.has_unsaved_edits {
+                if !self.has_unsaved_edits {
                     self.load_working_from_selection();
                 }
             }
@@ -433,17 +423,18 @@ impl DisplayDeckApp {
             }
         }
         if let Some(tm) = &self.tray_manager {
-            let _ = tm.rebuild_menu(&profiles);
+            let _ = tm.rebuild_menu(&profiles, self.lang());
         }
     }
 
     fn apply_profile_by_id(&mut self, id: &str) {
+        let s = self.s();
         let profile = {
             let guard = self.shared_profiles.lock().unwrap();
             guard.iter().find(|p| p.id == id).cloned()
         };
         let Some(profile) = profile else {
-            self.show_toast("Perfil no encontrado", true);
+            self.show_toast(s.profile_not_found, true);
             return;
         };
         match display::apply_profile(&profile) {
@@ -454,14 +445,19 @@ impl DisplayDeckApp {
                         self.show_toast(e, true);
                     }
                 }
+                self.has_unsaved_edits = false;
                 self.refresh_live();
-                self.show_toast(format!("Perfil '{}' aplicado", profile.name), false);
+                self.show_toast(
+                    format!("{}{}{}", s.profile_applied_prefix, profile.name, s.profile_applied_suffix),
+                    false,
+                );
             }
             Err(e) => self.show_toast(e, true),
         }
     }
 
     fn apply_working_monitors_to_windows(&mut self) {
+        let s = self.s();
         let prev_cfg = match display::capture_current_config() {
             Ok(c) => c,
             Err(e) => {
@@ -470,34 +466,16 @@ impl DisplayDeckApp {
             }
         };
 
-        let (base_paths, base_modes, base_adapters) = match &self.selection {
-            ViewSelection::Profile(id) => {
-                let guard = self.shared_profiles.lock().unwrap();
-                if let Some(p) = guard.iter().find(|p| &p.id == id) {
-                    (p.paths.clone(), p.modes.clone(), p.adapters.clone())
-                } else {
-                    (
-                        prev_cfg.paths.clone(),
-                        prev_cfg.modes.clone(),
-                        prev_cfg.adapters.clone(),
-                    )
-                }
-            }
-            ViewSelection::LiveState => (
-                prev_cfg.paths.clone(),
-                prev_cfg.modes.clone(),
-                prev_cfg.adapters.clone(),
-            ),
-        };
-
         match display::apply_monitor_edits(
-            &base_paths,
-            &base_modes,
-            &base_adapters,
+            &prev_cfg.paths,
+            &prev_cfg.modes,
+            &prev_cfg.adapters,
             &self.working_monitors,
         ) {
             Ok(()) => {
-                self.has_unsaved_edits = false;
+                if self.selection == ViewSelection::LiveState {
+                    self.has_unsaved_edits = false;
+                }
                 self.pending_revert = Some(PendingRevert {
                     previous_config: prev_cfg,
                     deadline: Instant::now() + Duration::from_secs(15),
@@ -505,20 +483,27 @@ impl DisplayDeckApp {
                 if let Ok(new_cfg) = display::capture_current_config() {
                     self.live_config = Some(new_cfg);
                 }
-                self.show_toast("Configuración aplicada. Confirma en 15s.", false);
+                self.show_toast(s.config_applied_confirm, false);
             }
             Err(e) => self.show_toast(e, true),
         }
     }
 
     fn save_working_edits_into_profile(&mut self, id: &str) {
+        let s = self.s();
         display::normalize_monitor_positions(&mut self.working_monitors);
         let mut save_err: Option<String> = None;
         let mut saved_name = String::new();
+        let live_cfg = self.live_config.clone();
         {
             let mut guard = self.shared_profiles.lock().unwrap();
             if let Some(p) = guard.iter_mut().find(|p| p.id == id) {
                 p.monitors = self.working_monitors.clone();
+                if let Some(ref cfg) = live_cfg {
+                    p.adapters = cfg.adapters.clone();
+                    p.paths = cfg.paths.clone();
+                    p.modes = cfg.modes.clone();
+                }
                 saved_name = p.name.clone();
                 if let Err(e) = profile::save_profile(p) {
                     save_err = Some(e);
@@ -530,30 +515,42 @@ impl DisplayDeckApp {
         } else {
             self.has_unsaved_edits = false;
             self.sync_hotkeys_and_tray();
-            self.show_toast(format!("Cambios guardados en '{saved_name}'"), false);
+            self.show_toast(format!("{} '{saved_name}'", s.changes_saved_prefix), false);
         }
     }
 
     fn create_profile_from_live(&mut self, name: String) {
+        let s = self.s();
         let trimmed = name.trim().to_string();
         if trimmed.is_empty() {
-            self.show_toast("Escribe un nombre para el perfil", true);
+            self.show_toast(s.enter_profile_name, true);
             return;
         }
+        self.audio_devices_cache = audio::list_playback_devices();
+        let default_audio = self.audio_devices_cache.iter().find(|d| d.is_default).cloned();
+
         match display::capture_current_config() {
             Ok(cfg) => {
+                let monitors = if self.selection == ViewSelection::LiveState && self.has_unsaved_edits
+                {
+                    let mut m = self.working_monitors.clone();
+                    display::normalize_monitor_positions(&mut m);
+                    m
+                } else {
+                    cfg.monitors.clone()
+                };
                 let id = profile::generate_profile_id(&trimmed);
                 let new_prof = DisplayProfile {
                     id: id.clone(),
                     name: trimmed.clone(),
                     hotkey: None,
                     created_at_unix: profile::now_unix(),
-                    monitors: cfg.monitors.clone(),
+                    monitors,
                     adapters: cfg.adapters.clone(),
                     paths: cfg.paths.clone(),
                     modes: cfg.modes.clone(),
-                    audio_device_id: None,
-                    audio_device_name: None,
+                    audio_device_id: default_audio.as_ref().map(|d| d.id.clone()),
+                    audio_device_name: default_audio.map(|d| d.name),
                 };
                 if let Err(e) = profile::save_profile(&new_prof) {
                     self.show_toast(e, true);
@@ -569,13 +566,17 @@ impl DisplayDeckApp {
                 self.load_working_from_selection();
                 self.creating_profile = false;
                 self.new_profile_name.clear();
-                self.show_toast(format!("Perfil '{trimmed}' guardado"), false);
+                self.show_toast(
+                    format!("{}{}{}", s.profile_saved_prefix, trimmed, s.profile_saved_suffix),
+                    false,
+                );
             }
             Err(e) => self.show_toast(e, true),
         }
     }
 
     fn duplicate_profile_by_id(&mut self, id: &str) {
+        let s = self.s();
         let copy = {
             let guard = self.shared_profiles.lock().unwrap();
             guard.iter().find(|p| p.id == id).map(profile::duplicate_profile)
@@ -596,10 +597,16 @@ impl DisplayDeckApp {
         self.sync_hotkeys_and_tray();
         self.selection = ViewSelection::Profile(new_id);
         self.load_working_from_selection();
-        self.show_toast(format!("Perfil '{new_name}' creado"), false);
+        self.show_toast(
+            format!("{}{}{}", s.profile_created_prefix, new_name, s.profile_created_suffix),
+            false,
+        );
     }
 
     fn update_profile_layout_from_live(&mut self, id: &str) {
+        let s = self.s();
+        self.audio_devices_cache = audio::list_playback_devices();
+        let default_audio = self.audio_devices_cache.iter().find(|d| d.is_default).cloned();
         let cfg = match display::capture_current_config() {
             Ok(c) => c,
             Err(e) => {
@@ -607,15 +614,24 @@ impl DisplayDeckApp {
                 return;
             }
         };
+        let monitors = if self.selection == ViewSelection::LiveState && self.has_unsaved_edits {
+            let mut m = self.working_monitors.clone();
+            display::normalize_monitor_positions(&mut m);
+            m
+        } else {
+            cfg.monitors.clone()
+        };
         let mut updated_name = String::new();
         let mut save_err: Option<String> = None;
         {
             let mut guard = self.shared_profiles.lock().unwrap();
             if let Some(p) = guard.iter_mut().find(|p| p.id == id) {
-                p.monitors = cfg.monitors.clone();
+                p.monitors = monitors;
                 p.adapters = cfg.adapters.clone();
                 p.paths = cfg.paths.clone();
                 p.modes = cfg.modes.clone();
+                p.audio_device_id = default_audio.as_ref().map(|d| d.id.clone());
+                p.audio_device_name = default_audio.map(|d| d.name);
                 updated_name = p.name.clone();
                 if let Err(e) = profile::save_profile(p) {
                     save_err = Some(e);
@@ -629,10 +645,14 @@ impl DisplayDeckApp {
         self.live_config = Some(cfg);
         self.load_working_from_selection();
         self.sync_hotkeys_and_tray();
-        self.show_toast(format!("Layout de '{updated_name}' actualizado"), false);
+        self.show_toast(
+            format!("{}{}{}", s.layout_updated_prefix, updated_name, s.layout_updated_suffix),
+            false,
+        );
     }
 
     fn set_profile_hotkey(&mut self, id: &str, hotkey: Option<HotkeyBinding>) {
+        let s = self.s();
         let mut saved_profile = None;
         {
             let mut guard = self.shared_profiles.lock().unwrap();
@@ -648,15 +668,17 @@ impl DisplayDeckApp {
             }
             self.sync_hotkeys_and_tray();
             match hotkey {
-                Some(hk) => {
-                    self.show_toast(format!("Atajo '{}' asignado", hk.display_label()), false)
-                }
-                None => self.show_toast("Atajo eliminado", false),
+                Some(hk) => self.show_toast(
+                    format!("{}{}{}", s.hotkey_assigned_prefix, hk.display_label(), s.hotkey_assigned_suffix),
+                    false,
+                ),
+                None => self.show_toast(s.hotkey_removed, false),
             }
         }
     }
 
     fn rename_profile(&mut self, id: &str, new_name: &str) {
+        let s = self.s();
         let trimmed = new_name.trim();
         if trimmed.is_empty() {
             return;
@@ -678,11 +700,12 @@ impl DisplayDeckApp {
                 return;
             }
             self.sync_hotkeys_and_tray();
-            self.show_toast("Nombre actualizado", false);
+            self.show_toast(s.name_updated, false);
         }
     }
 
     fn delete_profile_by_id(&mut self, id: &str) {
+        let s = self.s();
         if let Err(e) = profile::delete_profile(id) {
             self.show_toast(e, true);
             return;
@@ -698,10 +721,46 @@ impl DisplayDeckApp {
         self.selection = next_sel;
         self.load_working_from_selection();
         self.sync_hotkeys_and_tray();
-        self.show_toast("Perfil eliminado", false);
+        self.show_toast(s.profile_deleted, false);
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context, auto_triggered: bool) {
+        if matches!(
+            self.update_state,
+            UpdateUiState::Checking | UpdateUiState::Downloading
+        ) {
+            return;
+        }
+        self.update_state = UpdateUiState::Checking;
+        let tx = self.event_tx.clone();
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let result = updater::check_for_update();
+            let _ = tx.send(AppEvent::UpdateCheckFinished {
+                result,
+                auto_triggered,
+            });
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn start_update_install(&mut self, ctx: &egui::Context, download_url: &str) {
+        if matches!(self.update_state, UpdateUiState::Downloading) {
+            return;
+        }
+        self.update_state = UpdateUiState::Downloading;
+        let url = download_url.to_string();
+        let tx = self.event_tx.clone();
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let res = updater::download_and_install(&url);
+            let _ = tx.send(AppEvent::UpdateInstallFinished(res));
+            ctx_clone.request_repaint();
+        });
     }
 
     fn process_events(&mut self, ctx: &egui::Context) {
+        let s = self.s();
         while let Ok(ev) = self.event_rx.try_recv() {
             match ev {
                 AppEvent::ShowWindow => {
@@ -722,35 +781,93 @@ impl DisplayDeckApp {
                 AppEvent::SoloPrimary => match display::apply_solo_primary() {
                     Ok(()) => {
                         self.refresh_live();
-                        self.show_toast("Solo pantalla principal", false);
+                        self.show_toast(s.solo_primary, false);
                     }
                     Err(e) => self.show_toast(e, true),
                 },
                 AppEvent::ExtendAll => match display::apply_extend_all() {
                     Ok(()) => {
                         self.refresh_live();
-                        self.show_toast("Pantallas extendidas", false);
+                        self.show_toast(s.displays_extended, false);
                     }
                     Err(e) => self.show_toast(e, true),
                 },
                 AppEvent::CloneAll => match display::apply_clone_all() {
                     Ok(()) => {
                         self.refresh_live();
-                        self.show_toast("Pantallas duplicadas", false);
+                        self.show_toast(s.displays_duplicated, false);
                     }
                     Err(e) => self.show_toast(e, true),
                 },
                 AppEvent::DisplayTopologyChanged => {
                     if !self.has_unsaved_edits {
                         self.refresh_live();
+                    } else {
                         self.audio_devices_cache = audio::list_playback_devices();
                     }
                 }
                 AppEvent::ApplyProfileById(id) => self.apply_profile_by_id(&id),
                 AppEvent::TurnOffMonitors => {
                     display::turn_off_monitors();
-                    self.show_toast("Apagando monitores...", false);
+                    self.show_toast(s.turning_off_monitors, false);
                 }
+                AppEvent::UpdateCheckFinished {
+                    result,
+                    auto_triggered,
+                } => {
+                    self.settings.last_update_check_unix = profile::now_unix();
+                    *self.shared_settings.lock().unwrap() = self.settings.clone();
+                    let _ = profile::save_settings(&self.settings);
+
+                    match result {
+                        Ok(res) if res.is_newer => {
+                            if let Some(info) = res.latest {
+                                if auto_triggered && self.settings.auto_install_updates {
+                                    if let Some(url) = info.download_url.clone() {
+                                        self.update_state = UpdateUiState::Available(info);
+                                        self.start_update_install(ctx, &url);
+                                        continue;
+                                    }
+                                }
+                                let tag = info.tag_name.clone();
+                                self.update_state = UpdateUiState::Available(info);
+                                self.show_toast(
+                                    format!("{} {tag}", s.update_available_prefix),
+                                    false,
+                                );
+                            }
+                        }
+                        Ok(res) => {
+                            self.update_state = UpdateUiState::UpToDate(res.latest);
+                            if !auto_triggered {
+                                self.show_toast(s.up_to_date, false);
+                            }
+                        }
+                        Err(e) => {
+                            self.update_state = UpdateUiState::Error(e.clone());
+                            if !auto_triggered {
+                                self.show_toast(format!("{} {e}", s.update_error_prefix), true);
+                            }
+                        }
+                    }
+                }
+                AppEvent::UpdateInstallFinished(res) => match res {
+                    Ok(exe_path) => {
+                        self.show_toast(s.update_installed_restarting, false);
+                        if std::process::Command::new(&exe_path)
+                            .arg("--relaunch")
+                            .spawn()
+                            .is_ok()
+                        {
+                            self.should_quit = true;
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                    }
+                    Err(e) => {
+                        self.update_state = UpdateUiState::Error(e.clone());
+                        self.show_toast(format!("{} {e}", s.update_error_prefix), true);
+                    }
+                },
                 AppEvent::QuitApp => {
                     self.should_quit = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -774,10 +891,11 @@ impl DisplayDeckApp {
             super_key: false,
             key: "Digit1".to_string(),
         });
-        self.hotkey_listening = true;
+        self.hotkey_listening = false;
     }
 
     fn apply_hotkey_target(&mut self, target: HotkeyTarget, binding: Option<HotkeyBinding>) {
+        let s = self.s();
         match target {
             HotkeyTarget::Profile(id) => self.set_profile_hotkey(&id, binding),
             HotkeyTarget::NextProfile => {
@@ -788,9 +906,14 @@ impl DisplayDeckApp {
                 self.sync_hotkeys_and_tray();
                 self.show_toast(
                     if let Some(hk) = binding {
-                        format!("Atajo '{}' asignado a Siguiente perfil", hk.display_label())
+                        format!(
+                            "{}{}{}",
+                            s.hotkey_next_assigned_prefix,
+                            hk.display_label(),
+                            s.hotkey_next_assigned_suffix
+                        )
                     } else {
-                        "Atajo de Siguiente perfil eliminado".to_string()
+                        s.hotkey_next_removed.to_string()
                     },
                     false,
                 );
@@ -803,9 +926,14 @@ impl DisplayDeckApp {
                 self.sync_hotkeys_and_tray();
                 self.show_toast(
                     if let Some(hk) = binding {
-                        format!("Atajo '{}' asignado a Apagar monitores", hk.display_label())
+                        format!(
+                            "{}{}{}",
+                            s.hotkey_off_assigned_prefix,
+                            hk.display_label(),
+                            s.hotkey_off_assigned_suffix
+                        )
                     } else {
-                        "Atajo de Apagar monitores eliminado".to_string()
+                        s.hotkey_off_removed.to_string()
                     },
                     false,
                 );
@@ -817,49 +945,43 @@ impl DisplayDeckApp {
         if self.hotkey_modal_target.is_none() || !self.hotkey_listening {
             return;
         }
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if !focused {
+            self.hotkey_listening = false;
+            self.sync_hotkeys_and_tray();
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(25));
 
-        let captured = ctx.input(|i| {
-            for ev in &i.events {
-                if let egui::Event::Key {
-                    key,
-                    physical_key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } = ev
-                {
-                    if *key == Key::Escape {
-                        return Some(Err(()));
-                    }
-                    let effective_key = physical_key.unwrap_or(*key);
-                    if let Some(code_name) = egui_key_to_code_name(effective_key) {
-                        let mods = *modifiers | i.modifiers;
-                        let is_fn_key = code_name.starts_with('F');
-                        if !is_fn_key && !mods.ctrl && !mods.alt && !mods.shift && !mods.mac_cmd {
-                            return None;
-                        }
-                        return Some(Ok(HotkeyBinding {
-                            ctrl: mods.ctrl,
-                            alt: mods.alt,
-                            shift: mods.shift,
-                            super_key: mods.mac_cmd,
-                            key: code_name.to_string(),
-                        }));
-                    }
-                }
-            }
-            None
-        });
+        let cur = snapshot_vk_state();
+        if cur[0x1B] && !self.hotkey_prev_down[0x1B] {
+            self.hotkey_listening = false;
+            self.hotkey_prev_down = cur;
+            self.sync_hotkeys_and_tray();
+            return;
+        }
 
-        match captured {
-            Some(Ok(binding)) => {
-                self.hotkey_draft = binding;
-                self.hotkey_listening = false;
+        let mut captured_code: Option<&'static str> = None;
+        for &(vk, code_name) in WIN_VK_MAP {
+            let idx = vk as usize;
+            if cur[idx] && !self.hotkey_prev_down[idx] {
+                captured_code = Some(code_name);
+                break;
             }
-            Some(Err(())) => {
-                self.hotkey_listening = false;
-            }
-            None => {}
+        }
+        self.hotkey_prev_down = cur;
+
+        if let Some(code_name) = captured_code {
+            let (ctrl, alt, shift, super_key) = live_windows_modifiers();
+            self.hotkey_draft = HotkeyBinding {
+                ctrl,
+                alt,
+                shift,
+                super_key,
+                key: code_name.to_string(),
+            };
+            self.hotkey_listening = false;
+            self.sync_hotkeys_and_tray();
         }
     }
 }
@@ -872,6 +994,10 @@ impl eframe::App for DisplayDeckApp {
         if ctx.input(|i| i.viewport().close_requested()) && !self.should_quit {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.handle_close_action(ctx);
+        }
+
+        if !self.window_visible.load(Ordering::Relaxed) {
+            return;
         }
 
         if let Some(toast) = &self.toast {
@@ -893,9 +1019,10 @@ impl eframe::App for DisplayDeckApp {
         }
         if trigger_revert {
             if let Some(rev) = self.pending_revert.take() {
+                let s = self.s();
                 let _ = display::apply_captured_config(&rev.previous_config);
                 self.refresh_live();
-                self.show_toast("Se revirtió la configuración anterior por seguridad", true);
+                self.show_toast(s.safety_reverted, true);
             }
         }
 
@@ -933,16 +1060,50 @@ impl eframe::App for DisplayDeckApp {
 
         if let Some(toast) = &self.toast {
             let accent = if toast.is_error { pal.danger } else { pal.accent };
+            let is_short = toast.text.chars().count() <= 60;
+            let mut dismiss = false;
             egui::Area::new(egui::Id::new("toast_area"))
+                .order(egui::Order::Foreground)
+                .default_width(360.0)
+                .constrain(true)
+                .interactable(true)
                 .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -20.0))
                 .show(ctx, |ui| {
                     let resp = egui::Frame::new()
                         .fill(pal.bg_elevated)
                         .stroke(Stroke::new(1.0_f32, pal.hairline))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(14, 10))
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 4],
+                            blur: 14,
+                            spread: 0,
+                            color: Color32::from_black_alpha(90),
+                        })
+                        .inner_margin(Margin {
+                            left: 16,
+                            right: 16,
+                            top: 10,
+                            bottom: 10,
+                        })
                         .show(ui, |ui| {
-                            ui.label(RichText::new(&toast.text).color(pal.ink_primary).size(13.0));
+                            if is_short {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&toast.text).color(pal.ink_primary).size(13.0),
+                                        )
+                                        .wrap_mode(egui::TextWrapMode::Extend),
+                                    );
+                                });
+                            } else {
+                                ui.set_width(340.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&toast.text).color(pal.ink_primary).size(13.0),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Wrap),
+                                );
+                            }
                         });
                     let r = resp.response.rect;
                     ui.painter().rect_filled(
@@ -955,7 +1116,16 @@ impl eframe::App for DisplayDeckApp {
                         },
                         accent,
                     );
+                    if ui
+                        .interact(r, ui.make_persistent_id("toast_dismiss"), Sense::click())
+                        .clicked()
+                    {
+                        dismiss = true;
+                    }
                 });
+            if dismiss {
+                self.toast = None;
+            }
         }
     }
 }
@@ -963,6 +1133,7 @@ impl eframe::App for DisplayDeckApp {
 impl DisplayDeckApp {
     fn render_custom_titlebar(&mut self, ctx: &egui::Context) {
         let pal = self.palette;
+        let s = self.s();
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
         egui::TopBottomPanel::top("custom_titlebar")
@@ -996,13 +1167,13 @@ impl DisplayDeckApp {
                         .map(|c| c.monitors.iter().filter(|m| m.active).count())
                         .unwrap_or(0);
                     ui.label(
-                        RichText::new(format!("{active_count} activas"))
+                        RichText::new(format!("{active_count} {}", s.active_count_suffix))
                             .size(12.0)
                             .color(pal.ink_secondary),
                     );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if flush_win_btn(ui, &pal, icons::URI_CLOSE, icons::CLOSE_SVG, true, "Cerrar") {
+                        if flush_win_btn(ui, &pal, icons::URI_CLOSE, icons::CLOSE_SVG, true, s.close) {
                             self.handle_close_action(ctx);
                         }
 
@@ -1011,11 +1182,11 @@ impl DisplayDeckApp {
                         } else {
                             (icons::URI_MAXIMIZE, icons::MAXIMIZE_SVG)
                         };
-                        if flush_win_btn(ui, &pal, max_uri, max_bytes, false, "Maximizar / Restaurar") {
+                        if flush_win_btn(ui, &pal, max_uri, max_bytes, false, s.maximize_restore) {
                             ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
                         }
 
-                        if flush_win_btn(ui, &pal, icons::URI_MINIMIZE, icons::MINIMIZE_SVG, false, "Minimizar") {
+                        if flush_win_btn(ui, &pal, icons::URI_MINIMIZE, icons::MINIMIZE_SVG, false, s.minimize) {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                         }
 
@@ -1024,7 +1195,7 @@ impl DisplayDeckApp {
                         ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, pal.hairline);
                         ui.add_space(4.0);
 
-                        if ghost_icon_btn(ui, &pal, icons::URI_SETTINGS, icons::SETTINGS_SVG, "Ajustes", "Configuración") {
+                        if ghost_icon_btn(ui, &pal, icons::URI_SETTINGS, icons::SETTINGS_SVG, s.settings, s.settings_tooltip) {
                             self.show_settings_modal = true;
                         }
 
@@ -1033,28 +1204,35 @@ impl DisplayDeckApp {
                             &pal,
                             icons::URI_MOON,
                             icons::MOON_SVG,
-                            "Apagar",
-                            "Apagar todos los monitores",
+                            s.turn_off,
+                            s.turn_off_tooltip,
                         ) {
                             display::turn_off_monitors();
-                            self.show_toast("Apagando monitores...", false);
+                            self.show_toast(s.turning_off_monitors, false);
                         }
 
-                        ui.add_space(4.0);
-                        if ui
-                            .add(
-                                egui::Button::image_and_text(
-                                    icons::svg_icon(icons::URI_PLUS, icons::PLUS_SVG, 14.0, Some(Color32::WHITE)),
-                                    RichText::new("Guardar perfil")
-                                        .size(12.5)
-                                        .color(Color32::WHITE)
-                                        .strong(),
+                        ui.add_space(6.0);
+                        let save_clicked = ui
+                            .scope(|ui| {
+                                ui.spacing_mut().button_padding = Vec2::new(12.0, 5.0);
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.add(
+                                    egui::Button::image_and_text(
+                                        icons::svg_icon(icons::URI_PLUS, icons::PLUS_SVG, 13.5, Some(Color32::WHITE)),
+                                        RichText::new(s.save_profile_btn)
+                                            .size(12.5)
+                                            .color(Color32::WHITE)
+                                            .strong(),
+                                    )
+                                    .fill(pal.accent)
+                                    .stroke(Stroke::NONE)
+                                    .min_size(Vec2::new(0.0, 28.0))
+                                    .corner_radius(CornerRadius::same(6)),
                                 )
-                                .fill(pal.accent)
-                                .corner_radius(CornerRadius::same(6)),
-                            )
-                            .clicked()
-                        {
+                                .clicked()
+                            })
+                            .inner;
+                        if save_clicked {
                             self.creating_profile = true;
                             self.new_profile_name.clear();
                         }
@@ -1077,6 +1255,7 @@ impl DisplayDeckApp {
 
     fn render_sidebar(&mut self, ctx: &egui::Context) {
         let pal = self.palette;
+        let s = self.s();
         egui::SidePanel::left("sidebar")
             .exact_width(244.0)
             .resizable(false)
@@ -1088,7 +1267,7 @@ impl DisplayDeckApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("En vivo").size(12.0).color(pal.ink_secondary));
+                    ui.label(RichText::new(s.live_section).size(12.0).color(pal.ink_secondary));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
@@ -1100,7 +1279,7 @@ impl DisplayDeckApp {
                                 ))
                                 .fill(Color32::TRANSPARENT),
                             )
-                            .on_hover_text("Refrescar monitores")
+                            .on_hover_text(s.refresh_monitors_tooltip)
                             .clicked()
                         {
                             self.refresh_live();
@@ -1114,8 +1293,8 @@ impl DisplayDeckApp {
                 if sidebar_live_row(
                     ui,
                     &pal,
-                    "Estado actual",
-                    &format!("{det_count} detectadas"),
+                    s.current_state,
+                    &format!("{det_count} {}", s.detected_suffix),
                     live_selected,
                 ) {
                     self.selection = ViewSelection::LiveState;
@@ -1124,13 +1303,27 @@ impl DisplayDeckApp {
                 }
 
                 ui.add_space(16.0);
-                ui.label(RichText::new("Perfiles").size(12.0).color(pal.ink_secondary));
+                ui.label(RichText::new(s.profiles_section).size(12.0).color(pal.ink_secondary));
                 ui.add_space(6.0);
 
-                let profiles = self.shared_profiles.lock().unwrap().clone();
-                if profiles.is_empty() {
+                let profile_rows: Vec<(String, String, usize, usize, Option<HotkeyBinding>)> = {
+                    let guard = self.shared_profiles.lock().unwrap();
+                    guard
+                        .iter()
+                        .map(|p| {
+                            (
+                                p.id.clone(),
+                                p.name.clone(),
+                                p.active_monitor_count(),
+                                p.total_monitor_count(),
+                                p.hotkey.clone(),
+                            )
+                        })
+                        .collect()
+                };
+                if profile_rows.is_empty() {
                     ui.label(
-                        RichText::new("Sin perfiles guardados.")
+                        RichText::new(s.no_saved_profiles)
                             .size(12.5)
                             .color(pal.ink_muted),
                     );
@@ -1138,7 +1331,7 @@ impl DisplayDeckApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Guardar layout actual")
+                                RichText::new(s.save_current_layout)
                                     .size(12.5)
                                     .color(pal.ink_primary),
                             )
@@ -1165,14 +1358,10 @@ impl DisplayDeckApp {
                     let mut action: Option<MenuAction> = None;
 
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        for p in &profiles {
-                            let is_sel = self.selection == ViewSelection::Profile(p.id.clone());
-                            let sub = format!(
-                                "{}/{}",
-                                p.active_monitor_count(),
-                                p.total_monitor_count()
-                            );
-                            let hk_text = p.hotkey.as_ref().map(|h| h.display_label());
+                        for (pid, pname, active_cnt, total_cnt, photkey) in &profile_rows {
+                            let is_sel = matches!(&self.selection, ViewSelection::Profile(sel_id) if sel_id == pid);
+                            let sub = format!("{active_cnt}/{total_cnt}");
+                            let hk_text = photkey.as_ref().map(|h| h.display_label());
 
                             let bg = if is_sel { pal.bg_row_active } else { Color32::TRANSPARENT };
                             let mut play_clicked = false;
@@ -1192,7 +1381,7 @@ impl DisplayDeckApp {
                                         ui.vertical(|ui| {
                                             ui.set_width((ui.available_width() - 52.0).max(40.0));
                                             ui.label(
-                                                RichText::new(&p.name)
+                                                RichText::new(pname)
                                                     .strong()
                                                     .color(if is_sel { pal.ink_primary } else { pal.ink_secondary })
                                                     .size(13.5),
@@ -1219,42 +1408,47 @@ impl DisplayDeckApp {
                                                 Some(pal.ink_secondary),
                                             );
                                             ui.menu_image_button(dots, |ui| {
-                                                if ui.button("Aplicar perfil").clicked() {
-                                                    action = Some(MenuAction::Apply(p.id.clone()));
+                                                if ui.button(s.apply_profile).clicked() {
+                                                    action = Some(MenuAction::Apply(pid.clone()));
                                                     ui.close_menu();
                                                 }
-                                                let hk_menu_label = match &p.hotkey {
-                                                    Some(hk) => format!("Atajo: {} (editar)...", hk.display_label()),
-                                                    None => "Asignar atajo...".to_string(),
+                                                let hk_menu_label = match photkey {
+                                                    Some(hk) => format!(
+                                                        "{}: {} {}",
+                                                        s.hotkey_prefix,
+                                                        hk.display_label(),
+                                                        s.edit_suffix
+                                                    ),
+                                                    None => s.assign_hotkey_ellipsis.to_string(),
                                                 };
                                                 if ui.button(hk_menu_label).clicked() {
-                                                    action = Some(MenuAction::Hotkey(p.id.clone()));
+                                                    action = Some(MenuAction::Hotkey(pid.clone()));
                                                     ui.close_menu();
                                                 }
-                                                if p.hotkey.is_some()
-                                                    && ui.button("Quitar atajo").clicked()
+                                                if photkey.is_some()
+                                                    && ui.button(s.remove_hotkey).clicked()
                                                 {
-                                                    action = Some(MenuAction::ClearHotkey(p.id.clone()));
+                                                    action = Some(MenuAction::ClearHotkey(pid.clone()));
                                                     ui.close_menu();
                                                 }
-                                                if ui.button("Renombrar").clicked() {
-                                                    action = Some(MenuAction::Rename(p.id.clone()));
+                                                if ui.button(s.rename).clicked() {
+                                                    action = Some(MenuAction::Rename(pid.clone()));
                                                     ui.close_menu();
                                                 }
-                                                if ui.button("Actualizar con layout actual").clicked() {
-                                                    action = Some(MenuAction::UpdateLayout(p.id.clone()));
+                                                if ui.button(s.update_with_current_layout).clicked() {
+                                                    action = Some(MenuAction::UpdateLayout(pid.clone()));
                                                     ui.close_menu();
                                                 }
-                                                if ui.button("Duplicar perfil").clicked() {
-                                                    action = Some(MenuAction::Duplicate(p.id.clone()));
+                                                if ui.button(s.duplicate_profile).clicked() {
+                                                    action = Some(MenuAction::Duplicate(pid.clone()));
                                                     ui.close_menu();
                                                 }
                                                 ui.separator();
                                                 if ui
-                                                    .button(RichText::new("Eliminar perfil").color(pal.danger))
+                                                    .button(RichText::new(s.delete_profile).color(pal.danger))
                                                     .clicked()
                                                 {
-                                                    action = Some(MenuAction::Delete(p.id.clone()));
+                                                    action = Some(MenuAction::Delete(pid.clone()));
                                                     ui.close_menu();
                                                 }
                                             });
@@ -1269,7 +1463,7 @@ impl DisplayDeckApp {
                                                     ))
                                                     .fill(Color32::TRANSPARENT),
                                                 )
-                                                .on_hover_text("Aplicar perfil")
+                                                .on_hover_text(s.apply_profile)
                                                 .clicked()
                                             {
                                                 play_clicked = true;
@@ -1292,14 +1486,14 @@ impl DisplayDeckApp {
 
                             let row_resp = ui.interact(
                                 Rect::from_min_max(r.left_top(), Pos2::new(r.right() - 50.0, r.bottom())),
-                                ui.make_persistent_id(format!("row_{}", p.id)),
+                                ui.make_persistent_id(format!("row_{pid}")),
                                 Sense::click(),
                             );
                             if row_resp.clicked() && !play_clicked && action.is_none() {
-                                action = Some(MenuAction::Select(p.id.clone()));
+                                action = Some(MenuAction::Select(pid.clone()));
                             }
                             if play_clicked {
-                                action = Some(MenuAction::Apply(p.id.clone()));
+                                action = Some(MenuAction::Apply(pid.clone()));
                             }
 
                             ui.add_space(4.0);
@@ -1314,10 +1508,10 @@ impl DisplayDeckApp {
                             }
                             MenuAction::Apply(id) => self.apply_profile_by_id(&id),
                             MenuAction::Hotkey(id) => {
-                                let existing = profiles
+                                let existing = profile_rows
                                     .iter()
-                                    .find(|p| p.id == id)
-                                    .and_then(|p| p.hotkey.clone());
+                                    .find(|(pid, _, _, _, _)| pid == &id)
+                                    .and_then(|(_, _, _, _, hk)| hk.clone());
                                 self.open_hotkey_modal(ctx, HotkeyTarget::Profile(id), existing.as_ref());
                             }
                             MenuAction::ClearHotkey(id) => self.set_profile_hotkey(&id, None),
@@ -1337,6 +1531,7 @@ impl DisplayDeckApp {
 
     fn render_create_profile_bar(&mut self, ui: &mut egui::Ui) {
         let pal = self.palette;
+        let s = self.s();
         egui::Frame::new()
             .fill(pal.bg_elevated)
             .stroke(Stroke::new(1.0_f32, pal.accent))
@@ -1344,10 +1539,10 @@ impl DisplayDeckApp {
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Nuevo perfil:").strong().color(pal.ink_primary));
+                    ui.label(RichText::new(s.new_profile_label).strong().color(pal.ink_primary));
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.new_profile_name)
-                            .hint_text("Ej. Trabajo, Gaming TV, Solo Principal")
+                            .hint_text(s.new_profile_hint)
                             .desired_width(250.0),
                     );
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -1356,7 +1551,7 @@ impl DisplayDeckApp {
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Guardar").color(Color32::WHITE).strong())
+                            egui::Button::new(RichText::new(s.save).color(Color32::WHITE).strong())
                                 .fill(pal.accent)
                                 .corner_radius(CornerRadius::same(6)),
                         )
@@ -1365,7 +1560,7 @@ impl DisplayDeckApp {
                         let name = self.new_profile_name.clone();
                         self.create_profile_from_live(name);
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(s.cancel).clicked() {
                         self.creating_profile = false;
                     }
                 });
@@ -1374,13 +1569,21 @@ impl DisplayDeckApp {
 
     fn render_workspace(&mut self, ui: &mut egui::Ui, profile_id: Option<String>) {
         let pal = self.palette;
+        let s = self.s();
 
         if let Some(ref id) = profile_id {
-            let profile = {
+            let profile_meta = {
                 let guard = self.shared_profiles.lock().unwrap();
-                guard.iter().find(|p| &p.id == id).cloned()
+                guard.iter().find(|p| &p.id == id).map(|p| {
+                    (
+                        p.name.clone(),
+                        p.hotkey.clone(),
+                        p.audio_device_id.clone(),
+                        p.audio_device_name.clone(),
+                    )
+                })
             };
-            let Some(profile) = profile else {
+            let Some((prof_name, prof_hotkey, prof_audio_id, prof_audio_name)) = profile_meta else {
                 self.selection = ViewSelection::LiveState;
                 self.load_working_from_selection();
                 return;
@@ -1396,7 +1599,7 @@ impl DisplayDeckApp {
                     rename_edit.request_focus();
                     self.focus_rename_next = false;
                 }
-                if self.rename_buffer.trim() != profile.name && ui.button("Renombrar").clicked() {
+                if self.rename_buffer.trim() != prof_name && ui.button(s.rename).clicked() {
                     let new_name = self.rename_buffer.clone();
                     self.rename_profile(id, &new_name);
                 }
@@ -1413,7 +1616,7 @@ impl DisplayDeckApp {
                             .fill(pal.bg_elevated)
                             .stroke(Stroke::new(1.0_f32, pal.hairline)),
                         )
-                        .on_hover_text("Eliminar perfil")
+                        .on_hover_text(s.delete_profile_tooltip)
                         .clicked()
                     {
                         self.delete_profile_by_id(id);
@@ -1424,12 +1627,12 @@ impl DisplayDeckApp {
                         .add(
                             egui::Button::image_and_text(
                                 icons::svg_icon(icons::URI_REFRESH, icons::REFRESH_SVG, 13.5, Some(pal.ink_primary)),
-                                RichText::new("Capturar actual").size(12.5),
+                                RichText::new(s.capture_current).size(12.5),
                             )
                             .fill(pal.bg_elevated)
                             .stroke(Stroke::new(1.0_f32, pal.hairline)),
                         )
-                        .on_hover_text("Sobrescribir perfil con el layout actual de Windows")
+                        .on_hover_text(s.capture_current_tooltip)
                         .clicked()
                     {
                         self.update_profile_layout_from_live(id);
@@ -1440,7 +1643,7 @@ impl DisplayDeckApp {
                         .add(
                             egui::Button::image_and_text(
                                 icons::svg_icon(icons::URI_PLAY, icons::PLAY_SVG, 12.5, Some(Color32::WHITE)),
-                                RichText::new("Aplicar").color(Color32::WHITE).strong().size(12.5),
+                                RichText::new(s.apply).color(Color32::WHITE).strong().size(12.5),
                             )
                             .fill(pal.accent),
                         )
@@ -1453,12 +1656,11 @@ impl DisplayDeckApp {
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let hk_label = profile
-                    .hotkey
+                let hk_label = prof_hotkey
                     .as_ref()
                     .map(|h| h.display_label())
-                    .unwrap_or_else(|| "Asignar atajo".to_string());
-                let hk_color = if profile.hotkey.is_some() {
+                    .unwrap_or_else(|| s.assign_hotkey.to_string());
+                let hk_color = if prof_hotkey.is_some() {
                     pal.accent
                 } else {
                     pal.ink_secondary
@@ -1474,30 +1676,28 @@ impl DisplayDeckApp {
                     )
                     .clicked()
                 {
-                    self.open_hotkey_modal(ui.ctx(), HotkeyTarget::Profile(id.clone()), profile.hotkey.as_ref());
+                    self.open_hotkey_modal(ui.ctx(), HotkeyTarget::Profile(id.clone()), prof_hotkey.as_ref());
                 }
 
                 ui.add_space(10.0);
-                ui.label(RichText::new("Audio:").size(12.5).color(pal.ink_secondary));
-                let audio_label = profile
-                    .audio_device_name
-                    .clone()
-                    .unwrap_or_else(|| "Sin cambio".to_string());
+                ui.label(RichText::new(s.audio_label).size(12.5).color(pal.ink_secondary));
+                let audio_label = prof_audio_name
+                    .as_deref()
+                    .unwrap_or(s.audio_no_change);
                 let audio_short: String = audio_label.chars().take(24).collect();
-                let devices = self.audio_devices_cache.clone();
                 let mut new_audio: Option<Option<(String, String)>> = None;
                 egui::ComboBox::from_id_salt(format!("audio_combo_{id}"))
                     .selected_text(audio_short)
                     .width(190.0)
                     .show_ui(ui, |ui| {
                         if ui
-                            .selectable_label(profile.audio_device_id.is_none(), "Sin cambio")
+                            .selectable_label(prof_audio_id.is_none(), s.audio_no_change)
                             .clicked()
                         {
                             new_audio = Some(None);
                         }
-                        for dev in &devices {
-                            let sel = profile.audio_device_id.as_deref() == Some(dev.id.as_str());
+                        for dev in &self.audio_devices_cache {
+                            let sel = prof_audio_id.as_deref() == Some(dev.id.as_str());
                             if ui.selectable_label(sel, &dev.name).clicked() {
                                 new_audio = Some(Some((dev.id.clone(), dev.name.clone())));
                             }
@@ -1525,7 +1725,7 @@ impl DisplayDeckApp {
                         if let Err(e) = profile::save_profile(&p) {
                             self.show_toast(e, true);
                         } else {
-                            self.show_toast("Salida de audio actualizada", false);
+                            self.show_toast(s.audio_updated, false);
                         }
                     }
                 }
@@ -1533,7 +1733,7 @@ impl DisplayDeckApp {
         } else {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Pantallas conectadas")
+                    RichText::new(s.connected_displays)
                         .size(18.0)
                         .strong()
                         .color(pal.ink_primary),
@@ -1548,7 +1748,7 @@ impl DisplayDeckApp {
                             ui.horizontal(|ui| {
                                 if ui
                                     .add(
-                                        egui::Button::new(RichText::new("Solo principal").size(12.0))
+                                        egui::Button::new(RichText::new(s.solo_primary).size(12.0))
                                             .fill(Color32::TRANSPARENT),
                                     )
                                     .clicked()
@@ -1570,7 +1770,7 @@ impl DisplayDeckApp {
 
                                 if ui
                                     .add(
-                                        egui::Button::new(RichText::new("Extender").size(12.0))
+                                        egui::Button::new(RichText::new(s.extend).size(12.0))
                                             .fill(Color32::TRANSPARENT),
                                     )
                                     .clicked()
@@ -1595,7 +1795,7 @@ impl DisplayDeckApp {
 
                                 if ui
                                     .add(
-                                        egui::Button::new(RichText::new("Duplicar").size(12.0))
+                                        egui::Button::new(RichText::new(s.duplicate).size(12.0))
                                             .fill(Color32::TRANSPARENT),
                                     )
                                     .clicked()
@@ -1603,7 +1803,7 @@ impl DisplayDeckApp {
                                     match display::apply_clone_all() {
                                         Ok(()) => {
                                             self.refresh_live();
-                                            self.show_toast("Pantallas duplicadas", false);
+                                            self.show_toast(s.displays_duplicated, false);
                                         }
                                         Err(e) => self.show_toast(e, true),
                                     }
@@ -1611,7 +1811,7 @@ impl DisplayDeckApp {
 
                                 if ui
                                     .add(
-                                        egui::Button::new(RichText::new("Identificar").size(12.0))
+                                        egui::Button::new(RichText::new(s.identify).size(12.0))
                                             .fill(Color32::TRANSPARENT),
                                     )
                                     .clicked()
@@ -1622,13 +1822,46 @@ impl DisplayDeckApp {
                         });
                 });
             });
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(s.audio_label).size(12.5).color(pal.ink_secondary));
+                let current_audio = self
+                    .audio_devices_cache
+                    .iter()
+                    .find(|d| d.is_default)
+                    .map(|d| d.name.as_str())
+                    .unwrap_or(s.audio_no_change);
+                let audio_short: String = current_audio.chars().take(32).collect();
+                let mut selected_dev_id: Option<String> = None;
+                egui::ComboBox::from_id_salt("live_audio_combo")
+                    .selected_text(audio_short)
+                    .width(240.0)
+                    .show_ui(ui, |ui| {
+                        for dev in &self.audio_devices_cache {
+                            if ui.selectable_label(dev.is_default, &dev.name).clicked() && !dev.is_default
+                            {
+                                selected_dev_id = Some(dev.id.clone());
+                            }
+                        }
+                    });
+                if let Some(dev_id) = selected_dev_id {
+                    match audio::set_default_playback_device(&dev_id) {
+                        Ok(()) => {
+                            self.audio_devices_cache = audio::list_playback_devices();
+                            self.show_toast(s.audio_updated, false);
+                        }
+                        Err(e) => self.show_toast(e, true),
+                    }
+                }
+            });
         }
 
         if self.has_unsaved_edits {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Cambios pendientes en el layout")
+                    RichText::new(s.pending_layout_changes)
                         .size(12.5)
                         .color(pal.accent),
                 );
@@ -1637,7 +1870,7 @@ impl DisplayDeckApp {
                         .add(
                             egui::Button::image_and_text(
                                 icons::svg_icon(icons::URI_CHECK, icons::CHECK_SVG, 13.5, Some(Color32::WHITE)),
-                                RichText::new("Aplicar a Windows").color(Color32::WHITE).strong().size(12.5),
+                                RichText::new(s.apply_to_windows).color(Color32::WHITE).strong().size(12.5),
                             )
                             .fill(pal.accent),
                         )
@@ -1650,7 +1883,7 @@ impl DisplayDeckApp {
                             .add(
                                 egui::Button::image_and_text(
                                     icons::svg_icon(icons::URI_SAVE, icons::SAVE_SVG, 13.5, Some(pal.ink_primary)),
-                                    RichText::new("Guardar en perfil").size(12.5),
+                                    RichText::new(s.save_into_profile).size(12.5),
                                 )
                                 .fill(pal.bg_elevated)
                                 .stroke(Stroke::new(1.0_f32, pal.hairline)),
@@ -1660,7 +1893,7 @@ impl DisplayDeckApp {
                             self.save_working_edits_into_profile(pid);
                         }
                     }
-                    if ui.button("Descartar").clicked() {
+                    if ui.button(s.discard).clicked() {
                         self.load_working_from_selection();
                     }
                 });
@@ -1682,6 +1915,7 @@ impl DisplayDeckApp {
 
     fn draw_hardware_stage(&mut self, ui: &mut egui::Ui) {
         let pal = self.palette;
+        let s = self.s();
         let active_indices: Vec<usize> = self
             .working_monitors
             .iter()
@@ -1697,7 +1931,17 @@ impl DisplayDeckApp {
             .map(|(i, _)| i)
             .collect();
 
-        let stage_height = 258.0;
+        let selected_is_active = self
+            .selected_monitor_idx
+            .and_then(|i| self.working_monitors.get(i))
+            .is_some_and(|m| m.active);
+        let wide_layout = ui.available_width() >= 1100.0;
+        let reserved_below = if selected_is_active {
+            if wide_layout { 155.0 } else { 225.0 }
+        } else {
+            88.0
+        };
+        let stage_height = (ui.available_height() - reserved_below).max(240.0);
         let (full_rect, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), stage_height),
             Sense::hover(),
@@ -1713,7 +1957,11 @@ impl DisplayDeckApp {
         );
 
         // Reserve right-hand dock for disabled monitors when any are inactive
-        let dock_width = if inactive_indices.is_empty() { 0.0 } else { 154.0 };
+        let dock_width = if inactive_indices.is_empty() {
+            0.0
+        } else {
+            (full_rect.width() * 0.18).clamp(154.0, 220.0)
+        };
         let active_rect = Rect::from_min_max(
             full_rect.min,
             Pos2::new(full_rect.right() - dock_width, full_rect.bottom()),
@@ -1728,7 +1976,7 @@ impl DisplayDeckApp {
             painter.text(
                 Pos2::new(sep_x + 14.0, full_rect.top() + 12.0),
                 egui::Align2::LEFT_TOP,
-                "Desactivadas",
+                s.disabled_section,
                 FontId::proportional(11.5),
                 pal.ink_secondary,
             );
@@ -1738,7 +1986,7 @@ impl DisplayDeckApp {
             painter.text(
                 active_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "No hay pantallas activas",
+                s.no_active_displays,
                 FontId::proportional(14.0),
                 pal.ink_muted,
             );
@@ -1769,7 +2017,7 @@ impl DisplayDeckApp {
             let pad = 32.0;
             let avail_w = (active_rect.width() - pad * 2.0).max(40.0);
             let avail_h = (active_rect.height() - pad * 2.0 - 10.0).max(40.0);
-            let scale = (avail_w / world_w).min(avail_h / world_h).min(0.145);
+            let scale = (avail_w / world_w).min(avail_h / world_h).min(0.34);
 
             let drawn_w = world_w * scale;
             let drawn_h = world_h * scale;
@@ -1870,7 +2118,7 @@ impl DisplayDeckApp {
                     painter.text(
                         Pos2::new(dot_center.x + 7.0, tl.y),
                         egui::Align2::LEFT_TOP,
-                        "Principal",
+                        s.primary_badge,
                         FontId::proportional(10.5),
                         pal.ink_primary,
                     );
@@ -1993,7 +2241,7 @@ impl DisplayDeckApp {
                 painter.text(
                     Pos2::new(card_rect.left() + 27.0, card_rect.top() + 9.0),
                     egui::Align2::LEFT_TOP,
-                    format!("{:02} · Apagada", m.index),
+                    format!("{:02} · {}", m.index, s.off_badge),
                     FontId::monospace(10.5),
                     if is_selected { pal.accent } else { pal.ink_muted },
                 );
@@ -2009,7 +2257,7 @@ impl DisplayDeckApp {
                 painter.text(
                     Pos2::new(card_rect.left() + 9.0, card_rect.top() + 44.0),
                     egui::Align2::LEFT_TOP,
-                    "Doble clic para activar",
+                    s.double_click_to_enable,
                     FontId::proportional(10.0),
                     pal.ink_muted,
                 );
@@ -2023,12 +2271,7 @@ impl DisplayDeckApp {
                     self.selected_monitor_idx = Some(idx);
                 }
                 if resp.double_clicked() {
-                    self.working_monitors[idx].active = true;
-                    if self.working_monitors[idx].width == 0 {
-                        self.working_monitors[idx].width = 1920;
-                        self.working_monitors[idx].height = 1080;
-                    }
-                    display::normalize_monitor_positions(&mut self.working_monitors);
+                    enable_monitor_without_collision(&mut self.working_monitors, idx);
                     self.selected_monitor_idx = Some(idx);
                     self.has_unsaved_edits = true;
                 }
@@ -2038,6 +2281,7 @@ impl DisplayDeckApp {
 
     fn render_flat_inspector(&mut self, ui: &mut egui::Ui) {
         let pal = self.palette;
+        let s = self.s();
         let Some(idx) = self.selected_monitor_idx else {
             return;
         };
@@ -2064,7 +2308,7 @@ impl DisplayDeckApp {
             if mon.is_primary {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("· Principal")
+                    RichText::new(format!("· {}", s.primary_badge))
                         .size(12.5)
                         .color(pal.ink_secondary),
                 );
@@ -2080,9 +2324,9 @@ impl DisplayDeckApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let can_disable = !mon.active || active_count > 1;
                 let (label, icon_uri, icon_bytes) = if mon.active {
-                    ("Desactivar pantalla", icons::URI_MONITOR_OFF, icons::MONITOR_OFF_SVG)
+                    (s.disable_display, icons::URI_MONITOR_OFF, icons::MONITOR_OFF_SVG)
                 } else {
-                    ("Activar pantalla", icons::URI_MONITOR, icons::MONITOR_SVG)
+                    (s.enable_display, icons::URI_MONITOR, icons::MONITOR_SVG)
                 };
 
                 let btn = egui::Button::image_and_text(
@@ -2101,15 +2345,16 @@ impl DisplayDeckApp {
 
                 if ui
                     .add_enabled(can_disable, btn)
-                    .on_disabled_hover_text("No puedes desactivar la única pantalla activa")
+                    .on_disabled_hover_text(s.cannot_disable_only_display)
                     .clicked()
                 {
-                    self.working_monitors[idx].active = !mon.active;
-                    if self.working_monitors[idx].active && self.working_monitors[idx].width == 0 {
-                        self.working_monitors[idx].width = 1920;
-                        self.working_monitors[idx].height = 1080;
+                    if mon.active {
+                        self.working_monitors[idx].active = false;
+                        self.working_monitors[idx].is_primary = false;
+                        display::normalize_monitor_positions(&mut self.working_monitors);
+                    } else {
+                        enable_monitor_without_collision(&mut self.working_monitors, idx);
                     }
-                    display::normalize_monitor_positions(&mut self.working_monitors);
                     self.has_unsaved_edits = true;
                 }
 
@@ -2119,7 +2364,7 @@ impl DisplayDeckApp {
                         .add(
                             egui::Button::image_and_text(
                                 icons::svg_icon(icons::URI_STAR, icons::STAR_SVG, 13.5, Some(pal.ink_secondary)),
-                                RichText::new("Hacer principal").size(12.5).color(pal.ink_primary),
+                                RichText::new(s.make_primary).size(12.5).color(pal.ink_primary),
                             )
                             .fill(Color32::TRANSPARENT)
                             .stroke(Stroke::new(1.0_f32, pal.hairline)),
@@ -2139,7 +2384,7 @@ impl DisplayDeckApp {
         if !mon.active {
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Pantalla desactivada. Pulsa 'Activar pantalla' (o doble clic en la tarjeta) y luego 'Aplicar a Windows'.")
+                RichText::new(s.disabled_display_hint)
                     .size(12.5)
                     .color(pal.ink_secondary),
             );
@@ -2148,137 +2393,169 @@ impl DisplayDeckApp {
 
         ui.add_space(10.0);
 
-        let tile_frame = || {
-            egui::Frame::new()
-                .fill(pal.bg_chrome)
-                .stroke(Stroke::new(1.0_f32, pal.hairline))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(12, 10))
-        };
+        if ui.available_width() >= 1100.0 {
+            ui.columns(4, |cols| {
+                self.render_inspector_tile(&mut cols[0], 0, idx, &mon, &modes);
+                self.render_inspector_tile(&mut cols[1], 1, idx, &mon, &modes);
+                self.render_inspector_tile(&mut cols[2], 2, idx, &mon, &modes);
+                self.render_inspector_tile(&mut cols[3], 3, idx, &mon, &modes);
+            });
+        } else {
+            ui.columns(2, |cols| {
+                self.render_inspector_tile(&mut cols[0], 0, idx, &mon, &modes);
+                self.render_inspector_tile(&mut cols[1], 1, idx, &mon, &modes);
+            });
+            ui.add_space(8.0);
+            ui.columns(2, |cols| {
+                self.render_inspector_tile(&mut cols[0], 2, idx, &mon, &modes);
+                self.render_inspector_tile(&mut cols[1], 3, idx, &mon, &modes);
+            });
+        }
+    }
 
-        // Row 1 of 2x2 Grid: Resolución | Frecuencia
-        ui.columns(2, |cols| {
-            tile_frame().show(&mut cols[0], |ui| {
+    fn render_inspector_tile(
+        &mut self,
+        col: &mut egui::Ui,
+        tile_kind: usize,
+        idx: usize,
+        mon: &MonitorSummary,
+        modes: &[ResolutionModes],
+    ) {
+        let pal = self.palette;
+        let s = self.s();
+        egui::Frame::new()
+            .fill(pal.bg_chrome)
+            .stroke(Stroke::new(1.0_f32, pal.hairline))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(col, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Resolución").size(11.5).color(pal.ink_secondary));
-                ui.add_space(4.0);
-                let combo_w = ui.available_width();
-                egui::ComboBox::from_id_salt(format!("res_combo_{idx}"))
-                    .selected_text(format!("{} × {}", mon.width, mon.height))
-                    .width(combo_w)
-                    .show_ui(ui, |ui| {
-                        if modes.is_empty() {
-                            for (w, h) in [(3840, 2160), (2560, 1440), (1920, 1080), (1600, 900), (1280, 720)] {
-                                if ui
-                                    .selectable_label(mon.width == w && mon.height == h, format!("{w} × {h}"))
-                                    .clicked()
-                                {
-                                    self.working_monitors[idx].width = w;
-                                    self.working_monitors[idx].height = h;
-                                    self.has_unsaved_edits = true;
-                                }
-                            }
-                        } else {
-                            for opt in &modes {
-                                let selected = mon.width == opt.width && mon.height == opt.height;
-                                if ui
-                                    .selectable_label(selected, format!("{} × {}", opt.width, opt.height))
-                                    .clicked()
-                                {
-                                    self.working_monitors[idx].width = opt.width;
-                                    self.working_monitors[idx].height = opt.height;
-                                    if let Some(&top_hz) = opt.refresh_rates.first() {
-                                        self.working_monitors[idx].refresh_hz = top_hz as f64;
+                match tile_kind {
+                    0 => {
+                        ui.label(RichText::new(s.resolution).size(11.5).color(pal.ink_secondary));
+                        ui.add_space(4.0);
+                        let combo_w = ui.available_width();
+                        egui::ComboBox::from_id_salt(format!("res_combo_{idx}"))
+                            .selected_text(format!("{} × {}", mon.width, mon.height))
+                            .width(combo_w)
+                            .show_ui(ui, |ui| {
+                                if modes.is_empty() {
+                                    for (w, h) in [
+                                        (3840, 2160),
+                                        (2560, 1440),
+                                        (1920, 1080),
+                                        (1600, 900),
+                                        (1280, 720),
+                                    ] {
+                                        if ui
+                                            .selectable_label(
+                                                mon.width == w && mon.height == h,
+                                                format!("{w} × {h}"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.working_monitors[idx].width = w;
+                                            self.working_monitors[idx].height = h;
+                                            self.has_unsaved_edits = true;
+                                        }
                                     }
+                                } else {
+                                    for opt in modes {
+                                        let selected =
+                                            mon.width == opt.width && mon.height == opt.height;
+                                        if ui
+                                            .selectable_label(
+                                                selected,
+                                                format!("{} × {}", opt.width, opt.height),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.working_monitors[idx].width = opt.width;
+                                            self.working_monitors[idx].height = opt.height;
+                                            if let Some(&top_hz) = opt.refresh_rates.first() {
+                                                self.working_monitors[idx].refresh_hz =
+                                                    top_hz as f64;
+                                            }
+                                            self.has_unsaved_edits = true;
+                                        }
+                                    }
+                                }
+                            });
+                    }
+                    1 => {
+                        ui.label(RichText::new(s.refresh_rate).size(11.5).color(pal.ink_secondary));
+                        ui.add_space(4.0);
+                        let current_hz = mon.refresh_hz.round() as u32;
+                        let rates: Vec<u32> = modes
+                            .iter()
+                            .find(|m| m.width == mon.width && m.height == mon.height)
+                            .map(|m| m.refresh_rates.clone())
+                            .filter(|r| !r.is_empty())
+                            .unwrap_or_else(|| vec![165, 144, 120, 75, 60]);
+                        let combo_w = ui.available_width();
+                        egui::ComboBox::from_id_salt(format!("hz_combo_{idx}"))
+                            .selected_text(format!("{current_hz} Hz"))
+                            .width(combo_w)
+                            .show_ui(ui, |ui| {
+                                for hz in rates {
+                                    if ui
+                                        .selectable_label(current_hz == hz, format!("{hz} Hz"))
+                                        .clicked()
+                                    {
+                                        self.working_monitors[idx].refresh_hz = hz as f64;
+                                        self.has_unsaved_edits = true;
+                                    }
+                                }
+                            });
+                    }
+                    2 => {
+                        ui.label(RichText::new(s.orientation).size(11.5).color(pal.ink_secondary));
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            for deg in [0u32, 90, 180, 270] {
+                                let sel = mon.rotation_deg == deg;
+                                if ui.selectable_label(sel, format!("{deg}°")).clicked() && !sel {
+                                    let was_portrait =
+                                        mon.rotation_deg == 90 || mon.rotation_deg == 270;
+                                    let now_portrait = deg == 90 || deg == 270;
+                                    if was_portrait != now_portrait {
+                                        let w = self.working_monitors[idx].width;
+                                        let h = self.working_monitors[idx].height;
+                                        self.working_monitors[idx].width = h;
+                                        self.working_monitors[idx].height = w;
+                                    }
+                                    self.working_monitors[idx].rotation_deg = deg;
                                     self.has_unsaved_edits = true;
                                 }
                             }
-                        }
-                    });
-            });
-
-            tile_frame().show(&mut cols[1], |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new("Frecuencia").size(11.5).color(pal.ink_secondary));
-                ui.add_space(4.0);
-                let current_hz = mon.refresh_hz.round() as u32;
-                let rates: Vec<u32> = modes
-                    .iter()
-                    .find(|m| m.width == mon.width && m.height == mon.height)
-                    .map(|m| m.refresh_rates.clone())
-                    .filter(|r| !r.is_empty())
-                    .unwrap_or_else(|| vec![165, 144, 120, 75, 60]);
-                let combo_w = ui.available_width();
-                egui::ComboBox::from_id_salt(format!("hz_combo_{idx}"))
-                    .selected_text(format!("{current_hz} Hz"))
-                    .width(combo_w)
-                    .show_ui(ui, |ui| {
-                        for hz in rates {
-                            if ui
-                                .selectable_label(current_hz == hz, format!("{hz} Hz"))
-                                .clicked()
-                            {
-                                self.working_monitors[idx].refresh_hz = hz as f64;
-                                self.has_unsaved_edits = true;
-                            }
-                        }
-                    });
-            });
-        });
-
-        ui.add_space(8.0);
-
-        // Row 2 of 2x2 Grid: Orientación | Escala DPI
-        ui.columns(2, |cols| {
-            tile_frame().show(&mut cols[0], |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new("Orientación").size(11.5).color(pal.ink_secondary));
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    for deg in [0u32, 90, 180, 270] {
-                        let sel = mon.rotation_deg == deg;
-                        if ui.selectable_label(sel, format!("{deg}°")).clicked() && !sel {
-                            let was_portrait = mon.rotation_deg == 90 || mon.rotation_deg == 270;
-                            let now_portrait = deg == 90 || deg == 270;
-                            if was_portrait != now_portrait {
-                                let w = self.working_monitors[idx].width;
-                                let h = self.working_monitors[idx].height;
-                                self.working_monitors[idx].width = h;
-                                self.working_monitors[idx].height = w;
-                            }
-                            self.working_monitors[idx].rotation_deg = deg;
-                            self.has_unsaved_edits = true;
-                        }
+                        });
                     }
-                });
+                    _ => {
+                        ui.label(RichText::new(s.dpi_scale).size(11.5).color(pal.ink_secondary));
+                        ui.add_space(4.0);
+                        let cur_dpi = if mon.dpi_scale_percent > 0 {
+                            mon.dpi_scale_percent
+                        } else {
+                            100
+                        };
+                        let combo_w = ui.available_width();
+                        egui::ComboBox::from_id_salt(format!("dpi_combo_{idx}"))
+                            .selected_text(format!("{cur_dpi}%"))
+                            .width(combo_w)
+                            .show_ui(ui, |ui| {
+                                for pct in [100u32, 125, 150, 175, 200, 225, 250] {
+                                    if ui
+                                        .selectable_label(cur_dpi == pct, format!("{pct}%"))
+                                        .clicked()
+                                    {
+                                        self.working_monitors[idx].dpi_scale_percent = pct;
+                                        self.has_unsaved_edits = true;
+                                    }
+                                }
+                            });
+                    }
+                }
             });
-
-            tile_frame().show(&mut cols[1], |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new("Escala DPI").size(11.5).color(pal.ink_secondary));
-                ui.add_space(4.0);
-                let cur_dpi = if mon.dpi_scale_percent > 0 {
-                    mon.dpi_scale_percent
-                } else {
-                    100
-                };
-                let combo_w = ui.available_width();
-                egui::ComboBox::from_id_salt(format!("dpi_combo_{idx}"))
-                    .selected_text(format!("{cur_dpi}%"))
-                    .width(combo_w)
-                    .show_ui(ui, |ui| {
-                        for pct in [100u32, 125, 150, 175, 200, 225, 250] {
-                            if ui
-                                .selectable_label(cur_dpi == pct, format!("{pct}%"))
-                                .clicked()
-                            {
-                                self.working_monitors[idx].dpi_scale_percent = pct;
-                                self.has_unsaved_edits = true;
-                            }
-                        }
-                    });
-            });
-        });
     }
 
     fn render_settings_modal(&mut self, ctx: &egui::Context) {
@@ -2288,17 +2565,21 @@ impl DisplayDeckApp {
         }
 
         let pal = self.palette;
+        let s = self.s();
         if dim_backdrop(ctx, "settings_backdrop") {
             self.show_settings_modal = false;
             return;
         }
+
+        let mut language_changed = false;
+        let mut auto_check_updates_tab = false;
 
         if let Some(win_resp) = egui::Window::new("settings_modal")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(510.0, 420.0))
+            .fixed_size(Vec2::new(560.0, 450.0))
             .frame(
                 egui::Frame::new()
                     .fill(pal.bg_chrome)
@@ -2315,7 +2596,7 @@ impl DisplayDeckApp {
                         Some(pal.accent),
                     ));
                     ui.label(
-                        RichText::new("Configuración")
+                        RichText::new(s.settings_tooltip)
                             .size(16.0)
                             .strong()
                             .color(pal.ink_primary),
@@ -2340,25 +2621,40 @@ impl DisplayDeckApp {
 
                 ui.add_space(10.0);
 
-                // Tabs: General | Atajos | Apariencia
+                // Tabs: General | Language | Hotkeys | Appearance | Updates
                 ui.horizontal(|ui| {
                     if ui
-                        .selectable_label(self.settings_tab == SettingsTab::General, "General")
+                        .selectable_label(self.settings_tab == SettingsTab::General, s.tab_general)
                         .clicked()
                     {
                         self.settings_tab = SettingsTab::General;
                     }
                     if ui
-                        .selectable_label(self.settings_tab == SettingsTab::Hotkeys, "Atajos")
+                        .selectable_label(self.settings_tab == SettingsTab::Language, s.tab_language)
+                        .clicked()
+                    {
+                        self.settings_tab = SettingsTab::Language;
+                    }
+                    if ui
+                        .selectable_label(self.settings_tab == SettingsTab::Hotkeys, s.tab_hotkeys)
                         .clicked()
                     {
                         self.settings_tab = SettingsTab::Hotkeys;
                     }
                     if ui
-                        .selectable_label(self.settings_tab == SettingsTab::Appearance, "Apariencia")
+                        .selectable_label(self.settings_tab == SettingsTab::Appearance, s.tab_appearance)
                         .clicked()
                     {
                         self.settings_tab = SettingsTab::Appearance;
+                    }
+                    if ui
+                        .selectable_label(self.settings_tab == SettingsTab::Updates, s.tab_updates)
+                        .clicked()
+                    {
+                        self.settings_tab = SettingsTab::Updates;
+                        if matches!(self.update_state, UpdateUiState::Idle) {
+                            auto_check_updates_tab = true;
+                        }
                     }
                 });
                 ui.separator();
@@ -2370,7 +2666,7 @@ impl DisplayDeckApp {
                     SettingsTab::General => {
                         let mut start_win = self.settings.start_with_windows;
                         if ui
-                            .checkbox(&mut start_win, "Iniciar automáticamente con Windows (minimizado)")
+                            .checkbox(&mut start_win, s.start_with_windows)
                             .changed()
                         {
                             match autostart::set_enabled(start_win) {
@@ -2379,9 +2675,9 @@ impl DisplayDeckApp {
                                     settings_changed = true;
                                     self.show_toast(
                                         if start_win {
-                                            "Inicio con Windows activado"
+                                            s.autostart_enabled
                                         } else {
-                                            "Inicio con Windows desactivado"
+                                            s.autostart_disabled
                                         },
                                         false,
                                     );
@@ -2392,20 +2688,20 @@ impl DisplayDeckApp {
 
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Al cerrar (X):").size(12.5).color(pal.ink_secondary));
+                            ui.label(RichText::new(s.on_close_label).size(12.5).color(pal.ink_secondary));
                             let cur_label = match self.settings.close_behavior {
-                                CloseBehavior::Ask => "Preguntar siempre",
-                                CloseBehavior::MinimizeToTray => "Minimizar a la bandeja",
-                                CloseBehavior::Exit => "Cerrar por completo",
+                                CloseBehavior::Ask => s.close_ask,
+                                CloseBehavior::MinimizeToTray => s.close_minimize,
+                                CloseBehavior::Exit => s.close_exit,
                             };
                             egui::ComboBox::from_id_salt("close_behavior_combo")
                                 .selected_text(cur_label)
-                                .width(180.0)
+                                .width(195.0)
                                 .show_ui(ui, |ui| {
                                     for (val, text) in [
-                                        (CloseBehavior::Ask, "Preguntar siempre"),
-                                        (CloseBehavior::MinimizeToTray, "Minimizar a la bandeja"),
-                                        (CloseBehavior::Exit, "Cerrar por completo"),
+                                        (CloseBehavior::Ask, s.close_ask),
+                                        (CloseBehavior::MinimizeToTray, s.close_minimize),
+                                        (CloseBehavior::Exit, s.close_exit),
                                     ] {
                                         if ui
                                             .selectable_label(self.settings.close_behavior == val, text)
@@ -2419,14 +2715,14 @@ impl DisplayDeckApp {
                         });
 
                         ui.add_space(16.0);
-                        ui.label(RichText::new("Respaldo y perfiles").size(13.0).strong().color(pal.ink_primary));
+                        ui.label(RichText::new(s.backup_and_profiles).size(13.0).strong().color(pal.ink_primary));
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             if ui
                                 .add(
                                     egui::Button::image_and_text(
                                         icons::svg_icon(icons::URI_FOLDER, icons::FOLDER_SVG, 14.0, Some(pal.ink_primary)),
-                                        RichText::new("Abrir carpeta").size(12.5),
+                                        RichText::new(s.open_folder).size(12.5),
                                     )
                                     .fill(pal.bg_elevated)
                                     .stroke(Stroke::new(1.0_f32, pal.hairline)),
@@ -2440,7 +2736,7 @@ impl DisplayDeckApp {
 
                             if ui
                                 .add(
-                                    egui::Button::new(RichText::new("Exportar (.json)").size(12.5))
+                                    egui::Button::new(RichText::new(s.export_json).size(12.5))
                                         .fill(pal.bg_elevated)
                                         .stroke(Stroke::new(1.0_f32, pal.hairline)),
                                 )
@@ -2449,7 +2745,7 @@ impl DisplayDeckApp {
                                 if let Some(path) = pick_json_file(true) {
                                     let profiles = self.shared_profiles.lock().unwrap().clone();
                                     match profile::export_profiles_to_file(&profiles, &path) {
-                                        Ok(()) => self.show_toast("Perfiles exportados", false),
+                                        Ok(()) => self.show_toast(s.profiles_exported, false),
                                         Err(e) => self.show_toast(e, true),
                                     }
                                 }
@@ -2457,7 +2753,7 @@ impl DisplayDeckApp {
 
                             if ui
                                 .add(
-                                    egui::Button::new(RichText::new("Importar (.json)").size(12.5))
+                                    egui::Button::new(RichText::new(s.import_json).size(12.5))
                                         .fill(pal.bg_elevated)
                                         .stroke(Stroke::new(1.0_f32, pal.hairline)),
                                 )
@@ -2475,7 +2771,10 @@ impl DisplayDeckApp {
                                                 }
                                             }
                                             self.sync_hotkeys_and_tray();
-                                            self.show_toast(format!("{count} perfiles importados"), false);
+                                            self.show_toast(
+                                                format!("{count} {}", s.profiles_imported_suffix),
+                                                false,
+                                            );
                                         }
                                         Err(e) => self.show_toast(e, true),
                                     }
@@ -2485,20 +2784,103 @@ impl DisplayDeckApp {
 
                         ui.add_space(16.0);
                         ui.label(
-                            RichText::new("CLI: display-deck.exe --apply \"Nombre\" | --save \"Nombre\" | --off | --minimized")
+                            RichText::new("CLI: display-deck.exe --apply \"Name\" | --save \"Name\" | --off | --minimized")
                                 .monospace()
                                 .size(11.0)
                                 .color(pal.ink_secondary),
                         );
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("DisplayDeck v0.2.0 · Licencia GPL-3.0-or-later")
-                                .size(11.0)
-                                .color(pal.ink_muted),
+                            RichText::new(format!(
+                                "DisplayDeck v{} · GPL-3.0-or-later",
+                                updater::CURRENT_VERSION
+                            ))
+                            .size(11.0)
+                            .color(pal.ink_muted),
                         );
                     }
+                    SettingsTab::Language => {
+                        ui.label(
+                            RichText::new(s.language_label)
+                                .size(13.0)
+                                .strong()
+                                .color(pal.ink_primary),
+                        );
+                        ui.add_space(8.0);
+
+                        let is_auto = self.settings.language == "auto";
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 34.0],
+                                egui::Button::new(
+                                    RichText::new(s.language_auto)
+                                        .size(13.0)
+                                        .color(if is_auto { Color32::WHITE } else { pal.ink_primary })
+                                        .strong(),
+                                )
+                                .fill(if is_auto { pal.accent } else { pal.bg_elevated })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if is_auto { pal.accent } else { pal.hairline },
+                                )),
+                            )
+                            .clicked()
+                            && !is_auto
+                        {
+                            self.settings.language = "auto".to_string();
+                            settings_changed = true;
+                            language_changed = true;
+                        }
+
+                        ui.add_space(10.0);
+                        let langs: Vec<(&str, &str)> = LANGUAGE_CHOICES
+                            .iter()
+                            .copied()
+                            .filter(|(c, _)| *c != "auto")
+                            .collect();
+
+                        egui::ScrollArea::vertical().max_height(265.0).show(ui, |ui| {
+                            for pair in langs.chunks(2) {
+                                ui.columns(2, |cols| {
+                                    for (col_idx, &(code, label)) in pair.iter().enumerate() {
+                                        let selected = self.settings.language == code;
+                                        if cols[col_idx]
+                                            .add_sized(
+                                                [cols[col_idx].available_width(), 32.0],
+                                                egui::Button::new(
+                                                    RichText::new(label).size(12.5).color(
+                                                        if selected {
+                                                            Color32::WHITE
+                                                        } else {
+                                                            pal.ink_primary
+                                                        },
+                                                    ),
+                                                )
+                                                .fill(if selected {
+                                                    pal.accent
+                                                } else {
+                                                    pal.bg_elevated
+                                                })
+                                                .stroke(Stroke::new(
+                                                    1.0_f32,
+                                                    if selected { pal.accent } else { pal.hairline },
+                                                )),
+                                            )
+                                            .clicked()
+                                            && !selected
+                                        {
+                                            self.settings.language = code.to_string();
+                                            settings_changed = true;
+                                            language_changed = true;
+                                        }
+                                    }
+                                });
+                                ui.add_space(6.0);
+                            }
+                        });
+                    }
                     SettingsTab::Hotkeys => {
-                        ui.label(RichText::new("Acciones globales").size(13.0).strong().color(pal.ink_primary));
+                        ui.label(RichText::new(s.global_actions).size(13.0).strong().color(pal.ink_primary));
                         ui.add_space(6.0);
 
                         let next_hk = self.settings.next_profile_hotkey.clone();
@@ -2510,20 +2892,20 @@ impl DisplayDeckApp {
                             .num_columns(3)
                             .spacing([12.0, 8.0])
                             .show(ui, |ui| {
-                                ui.label(RichText::new("Siguiente perfil").size(13.0).color(pal.ink_primary));
+                                ui.label(RichText::new(s.next_profile).size(13.0).color(pal.ink_primary));
                                 ui.label(
                                     RichText::new(
                                         next_hk
                                             .as_ref()
                                             .map(|h| h.display_label())
-                                            .unwrap_or_else(|| "Sin asignar".to_string()),
+                                            .unwrap_or_else(|| s.unassigned.to_string()),
                                     )
                                     .monospace()
                                     .size(12.0)
                                     .color(if next_hk.is_some() { pal.accent } else { pal.ink_muted }),
                                 );
                                 ui.horizontal(|ui| {
-                                    if ui.button("Editar").clicked() {
+                                    if ui.button(s.edit).clicked() {
                                         edit_req = Some((HotkeyTarget::NextProfile, next_hk.clone()));
                                     }
                                     if next_hk.is_some() && ui.small_button("×").clicked() {
@@ -2532,20 +2914,20 @@ impl DisplayDeckApp {
                                 });
                                 ui.end_row();
 
-                                ui.label(RichText::new("Apagar monitores").size(13.0).color(pal.ink_primary));
+                                ui.label(RichText::new(s.turn_off_monitors).size(13.0).color(pal.ink_primary));
                                 ui.label(
                                     RichText::new(
                                         off_hk
                                             .as_ref()
                                             .map(|h| h.display_label())
-                                            .unwrap_or_else(|| "Sin asignar".to_string()),
+                                            .unwrap_or_else(|| s.unassigned.to_string()),
                                     )
                                     .monospace()
                                     .size(12.0)
                                     .color(if off_hk.is_some() { pal.accent } else { pal.ink_muted }),
                                 );
                                 ui.horizontal(|ui| {
-                                    if ui.button("Editar").clicked() {
+                                    if ui.button(s.edit).clicked() {
                                         edit_req = Some((HotkeyTarget::TurnOffMonitors, off_hk.clone()));
                                     }
                                     if off_hk.is_some() && ui.small_button("×").clicked() {
@@ -2556,40 +2938,46 @@ impl DisplayDeckApp {
                             });
 
                         ui.add_space(14.0);
-                        ui.label(RichText::new("Perfiles guardados").size(13.0).strong().color(pal.ink_primary));
+                        ui.label(RichText::new(s.saved_profiles_label).size(13.0).strong().color(pal.ink_primary));
                         ui.add_space(6.0);
 
-                        let profiles = self.shared_profiles.lock().unwrap().clone();
-                        if profiles.is_empty() {
-                            ui.label(RichText::new("No hay perfiles guardados.").size(12.0).color(pal.ink_muted));
+                        let profile_hks: Vec<(String, String, Option<HotkeyBinding>)> = {
+                            let guard = self.shared_profiles.lock().unwrap();
+                            guard
+                                .iter()
+                                .map(|p| (p.id.clone(), p.name.clone(), p.hotkey.clone()))
+                                .collect()
+                        };
+                        if profile_hks.is_empty() {
+                            ui.label(RichText::new(s.no_saved_profiles).size(12.0).color(pal.ink_muted));
                         } else {
                             egui::ScrollArea::vertical().max_height(155.0).show(ui, |ui| {
                                 egui::Grid::new("profile_hk_grid")
                                     .num_columns(3)
                                     .spacing([12.0, 6.0])
                                     .show(ui, |ui| {
-                                        for p in &profiles {
-                                            ui.label(RichText::new(&p.name).size(12.5).color(pal.ink_primary));
+                                        for (pid, pname, photkey) in &profile_hks {
+                                            ui.label(RichText::new(pname).size(12.5).color(pal.ink_primary));
                                             ui.label(
                                                 RichText::new(
-                                                    p.hotkey
+                                                    photkey
                                                         .as_ref()
                                                         .map(|h| h.display_label())
-                                                        .unwrap_or_else(|| "Sin asignar".to_string()),
+                                                        .unwrap_or_else(|| s.unassigned.to_string()),
                                                 )
                                                 .monospace()
                                                 .size(12.0)
-                                                .color(if p.hotkey.is_some() { pal.accent } else { pal.ink_muted }),
+                                                .color(if photkey.is_some() { pal.accent } else { pal.ink_muted }),
                                             );
                                             ui.horizontal(|ui| {
-                                                if ui.button("Editar").clicked() {
+                                                if ui.button(s.edit).clicked() {
                                                     edit_req = Some((
-                                                        HotkeyTarget::Profile(p.id.clone()),
-                                                        p.hotkey.clone(),
+                                                        HotkeyTarget::Profile(pid.clone()),
+                                                        photkey.clone(),
                                                     ));
                                                 }
-                                                if p.hotkey.is_some() && ui.small_button("×").clicked() {
-                                                    clear_req = Some(HotkeyTarget::Profile(p.id.clone()));
+                                                if photkey.is_some() && ui.small_button("×").clicked() {
+                                                    clear_req = Some(HotkeyTarget::Profile(pid.clone()));
                                                 }
                                             });
                                             ui.end_row();
@@ -2607,14 +2995,14 @@ impl DisplayDeckApp {
                     }
                     SettingsTab::Appearance => {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Tema:").size(12.5).color(pal.ink_secondary));
-                            if ui.selectable_label(!self.settings.light_mode, "Oscuro").clicked()
+                            ui.label(RichText::new(s.theme_label).size(12.5).color(pal.ink_secondary));
+                            if ui.selectable_label(!self.settings.light_mode, s.theme_dark).clicked()
                                 && self.settings.light_mode
                             {
                                 self.settings.light_mode = false;
                                 settings_changed = true;
                             }
-                            if ui.selectable_label(self.settings.light_mode, "Claro").clicked()
+                            if ui.selectable_label(self.settings.light_mode, s.theme_light).clicked()
                                 && !self.settings.light_mode
                             {
                                 self.settings.light_mode = true;
@@ -2623,11 +3011,12 @@ impl DisplayDeckApp {
                         });
 
                         ui.add_space(12.0);
-                        ui.label(RichText::new("Color de acento:").size(12.5).color(pal.ink_secondary));
+                        ui.label(RichText::new(s.accent_color_label).size(12.5).color(pal.ink_secondary));
                         ui.add_space(6.0);
-                        for row in ACCENT_PRESETS.chunks(6) {
+                        for (chunk_idx, row) in ACCENT_PRESETS.chunks(6).enumerate() {
                             ui.horizontal(|ui| {
-                                for &(key, label, dark_col, light_col) in row {
+                                for (item_idx, &(key, _fallback_label, dark_col, light_col)) in row.iter().enumerate() {
+                                    let label = s.accent_names[chunk_idx * 6 + item_idx];
                                     let swatch_col = if self.settings.light_mode { light_col } else { dark_col };
                                     let selected = self.settings.accent_color == key;
                                     let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
@@ -2648,7 +3037,7 @@ impl DisplayDeckApp {
                         }
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Personalizado:").size(12.0).color(pal.ink_secondary));
+                            ui.label(RichText::new(s.custom_color_label).size(12.0).color(pal.ink_secondary));
                             let mut custom_col = pal.accent;
                             if egui::color_picker::color_edit_button_srgba(
                                 ui,
@@ -2675,6 +3064,222 @@ impl DisplayDeckApp {
                             }
                         });
                     }
+                    SettingsTab::Updates => {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(s.current_version_label)
+                                    .size(12.5)
+                                    .color(pal.ink_secondary),
+                            );
+                            ui.label(
+                                RichText::new(format!("v{}", updater::CURRENT_VERSION))
+                                    .monospace()
+                                    .strong()
+                                    .size(13.0)
+                                    .color(pal.accent),
+                            );
+                        });
+
+                        ui.add_space(10.0);
+                        if ui
+                            .checkbox(&mut self.settings.auto_check_updates, s.auto_check_updates)
+                            .changed()
+                        {
+                            settings_changed = true;
+                        }
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(s.check_frequency_label)
+                                    .size(12.5)
+                                    .color(pal.ink_secondary),
+                            );
+                            let freq_label = match self.settings.update_check_frequency {
+                                UpdateCheckFrequency::Never => s.freq_never,
+                                UpdateCheckFrequency::OnStartup => s.freq_on_startup,
+                                UpdateCheckFrequency::Daily => s.freq_daily,
+                                UpdateCheckFrequency::Weekly => s.freq_weekly,
+                            };
+                            ui.add_enabled_ui(self.settings.auto_check_updates, |ui| {
+                                egui::ComboBox::from_id_salt("update_freq_combo")
+                                    .selected_text(freq_label)
+                                    .width(175.0)
+                                    .show_ui(ui, |ui| {
+                                        for (val, text) in [
+                                            (UpdateCheckFrequency::OnStartup, s.freq_on_startup),
+                                            (UpdateCheckFrequency::Daily, s.freq_daily),
+                                            (UpdateCheckFrequency::Weekly, s.freq_weekly),
+                                            (UpdateCheckFrequency::Never, s.freq_never),
+                                        ] {
+                                            if ui
+                                                .selectable_label(
+                                                    self.settings.update_check_frequency == val,
+                                                    text,
+                                                )
+                                                .clicked()
+                                            {
+                                                self.settings.update_check_frequency = val;
+                                                settings_changed = true;
+                                            }
+                                        }
+                                    });
+                            });
+                        });
+
+                        ui.add_space(6.0);
+                        ui.add_enabled_ui(self.settings.auto_check_updates, |ui| {
+                            if ui
+                                .checkbox(
+                                    &mut self.settings.auto_install_updates,
+                                    s.auto_install_updates,
+                                )
+                                .changed()
+                            {
+                                settings_changed = true;
+                            }
+                        });
+
+                        ui.add_space(14.0);
+                        let busy = matches!(
+                            self.update_state,
+                            UpdateUiState::Checking | UpdateUiState::Downloading
+                        );
+                        if ui
+                            .add_enabled(
+                                !busy,
+                                egui::Button::new(
+                                    RichText::new(s.check_now_btn)
+                                        .color(Color32::WHITE)
+                                        .strong()
+                                        .size(12.5),
+                                )
+                                .fill(pal.accent),
+                            )
+                            .clicked()
+                        {
+                            self.start_update_check(ctx, false);
+                        }
+
+                        ui.add_space(12.0);
+                        let mut install_url: Option<String> = None;
+                        let mut open_url: Option<String> = None;
+
+                        egui::Frame::new()
+                            .fill(pal.bg_desk)
+                            .stroke(Stroke::new(1.0_f32, pal.hairline))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(12.0)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                match &self.update_state {
+                                    UpdateUiState::Idle => {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} v{}",
+                                                s.current_version_label,
+                                                updater::CURRENT_VERSION
+                                            ))
+                                            .size(12.0)
+                                            .color(pal.ink_secondary),
+                                        );
+                                    }
+                                    UpdateUiState::Checking => {
+                                        ui.label(
+                                            RichText::new(s.checking_updates)
+                                                .size(12.5)
+                                                .color(pal.ink_primary),
+                                        );
+                                    }
+                                    UpdateUiState::UpToDate(latest_opt) => {
+                                        ui.label(
+                                            RichText::new(s.up_to_date)
+                                                .strong()
+                                                .size(12.5)
+                                                .color(pal.accent),
+                                        );
+                                        if let Some(info) = latest_opt {
+                                            ui.add_space(4.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} {}",
+                                                        s.latest_github_version_label, info.tag_name
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(pal.ink_secondary),
+                                                );
+                                                if !info.html_url.is_empty()
+                                                    && ui.small_button(s.view_release_notes).clicked()
+                                                {
+                                                    open_url = Some(info.html_url.clone());
+                                                }
+                                            });
+                                        }
+                                    }
+                                    UpdateUiState::Available(info) => {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {}",
+                                                s.update_available_prefix, info.tag_name
+                                            ))
+                                            .strong()
+                                            .size(13.0)
+                                            .color(pal.accent),
+                                        );
+                                        ui.add_space(8.0);
+                                        ui.horizontal(|ui| {
+                                            if let Some(ref dl_url) = info.download_url {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(s.download_and_install)
+                                                                .color(Color32::WHITE)
+                                                                .strong(),
+                                                        )
+                                                        .fill(pal.accent),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    install_url = Some(dl_url.clone());
+                                                }
+                                            }
+                                            if !info.html_url.is_empty()
+                                                && ui.button(s.view_release_notes).clicked()
+                                            {
+                                                open_url = Some(info.html_url.clone());
+                                            }
+                                        });
+                                    }
+                                    UpdateUiState::Downloading => {
+                                        ui.label(
+                                            RichText::new(s.downloading_update)
+                                                .size(12.5)
+                                                .color(pal.accent),
+                                        );
+                                    }
+                                    UpdateUiState::Error(err) => {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {err}",
+                                                s.update_error_prefix
+                                            ))
+                                            .size(12.0)
+                                            .color(pal.danger),
+                                        );
+                                    }
+                                }
+                            });
+
+                        if let Some(url) = install_url {
+                            self.start_update_install(ctx, &url);
+                        }
+                        if let Some(url) = open_url {
+                            let _ = std::process::Command::new("cmd")
+                                .args(["/C", "start", "", &url])
+                                .spawn();
+                        }
+                    }
                 }
 
                 if settings_changed {
@@ -2684,10 +3289,17 @@ impl DisplayDeckApp {
                     if let Err(e) = profile::save_settings(&self.settings) {
                         self.show_toast(e, true);
                     }
+                    if language_changed {
+                        setup_fonts(ctx, self.lang());
+                        self.sync_hotkeys_and_tray();
+                    }
                 }
             })
         {
             ctx.move_to_top(win_resp.response.layer_id);
+        }
+        if auto_check_updates_tab {
+            self.start_update_check(ctx, false);
         }
     }
 
@@ -2698,12 +3310,15 @@ impl DisplayDeckApp {
 
         if !self.hotkey_listening && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.hotkey_modal_target = None;
+            self.sync_hotkeys_and_tray();
             return;
         }
 
         let pal = self.palette;
+        let s = self.s();
         if dim_backdrop(ctx, "hotkey_backdrop") {
             self.hotkey_modal_target = None;
+            self.sync_hotkeys_and_tray();
             return;
         }
 
@@ -2712,7 +3327,7 @@ impl DisplayDeckApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(410.0, 260.0))
+            .fixed_size(Vec2::new(410.0, 210.0))
             .frame(
                 egui::Frame::new()
                     .fill(pal.bg_chrome)
@@ -2729,105 +3344,116 @@ impl DisplayDeckApp {
                         Some(pal.accent),
                     ));
                     ui.label(
-                        RichText::new("Asignar atajo global")
+                        RichText::new(s.assign_global_hotkey)
                             .size(16.0)
                             .strong()
                             .color(pal.ink_primary),
                     );
                 });
 
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
-                egui::Frame::new()
+                let box_frame = egui::Frame::new()
                     .fill(pal.bg_desk)
                     .stroke(Stroke::new(
-                        1.0_f32,
+                        1.4_f32,
                         if self.hotkey_listening { pal.accent } else { pal.hairline },
                     ))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(12.0)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(14, 18))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.vertical_centered(|ui| {
                             if self.hotkey_listening {
-                                ui.label(
-                                    RichText::new("Pulsa tu combinación (ej. Ctrl + Alt + 1)")
-                                        .color(pal.accent)
-                                        .strong(),
-                                );
-                                ui.label(
-                                    RichText::new("O configúralo manualmente abajo")
-                                        .size(11.5)
-                                        .color(pal.ink_secondary),
-                                );
+                                let (c, a, sh, w) = live_windows_modifiers();
+                                let mut held = Vec::new();
+                                if c {
+                                    held.push("Ctrl");
+                                }
+                                if a {
+                                    held.push("Alt");
+                                }
+                                if sh {
+                                    held.push("Shift");
+                                }
+                                if w {
+                                    held.push("Win");
+                                }
+                                if held.is_empty() {
+                                    ui.label(
+                                        RichText::new(s.press_combination)
+                                            .size(14.0)
+                                            .color(pal.accent)
+                                            .strong(),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!("{} + ...", held.join(" + ")))
+                                            .size(16.0)
+                                            .color(pal.accent)
+                                            .strong(),
+                                    );
+                                }
                             } else {
                                 ui.label(
                                     RichText::new(self.hotkey_draft.display_label())
-                                        .size(15.5)
+                                        .size(16.5)
                                         .strong()
                                         .color(pal.ink_primary),
                                 );
-                                if ui.small_button("Capturar de nuevo").clicked() {
-                                    self.hotkey_listening = true;
-                                }
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(s.recapture)
+                                        .size(11.5)
+                                        .color(pal.ink_secondary),
+                                );
                             }
                         });
                     });
 
-                ui.add_space(12.0);
-                ui.label(RichText::new("Selección manual:").size(12.0).color(pal.ink_secondary));
-                ui.add_space(4.0);
-
-                ui.horizontal(|ui| {
-                    ui.toggle_value(&mut self.hotkey_draft.ctrl, "Ctrl");
-                    ui.toggle_value(&mut self.hotkey_draft.alt, "Alt");
-                    ui.toggle_value(&mut self.hotkey_draft.shift, "Shift");
-                    ui.toggle_value(&mut self.hotkey_draft.super_key, "Win");
-
-                    let current_label = HOTKEY_CHOICES
-                        .iter()
-                        .find(|(code, _)| *code == self.hotkey_draft.key)
-                        .map(|(_, lbl)| *lbl)
-                        .unwrap_or(&self.hotkey_draft.key);
-
-                    egui::ComboBox::from_id_salt("manual_hotkey_key")
-                        .selected_text(current_label)
-                        .width(88.0)
-                        .show_ui(ui, |ui| {
-                            for &(code, label) in HOTKEY_CHOICES {
-                                if ui
-                                    .selectable_label(self.hotkey_draft.key == code, label)
-                                    .clicked()
-                                {
-                                    self.hotkey_draft.key = code.to_string();
-                                    self.hotkey_listening = false;
-                                }
-                            }
-                        });
-                });
+                let box_resp = ui.interact(
+                    box_frame.response.rect,
+                    egui::Id::new("hotkey_capture_box"),
+                    Sense::click(),
+                );
+                if box_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if box_resp.clicked() {
+                    if let Some(hm) = &mut self.hotkey_manager {
+                        hm.unregister_all();
+                    }
+                    self.hotkey_prev_down = snapshot_vk_state();
+                    self.hotkey_listening = true;
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("hotkey_capture_box")));
+                }
 
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Guardar atajo").color(Color32::WHITE).strong())
+                            egui::Button::new(RichText::new(s.save_hotkey).color(Color32::WHITE).strong())
                                 .fill(pal.accent),
                         )
                         .clicked()
                     {
                         let binding = self.hotkey_draft.clone();
                         self.hotkey_modal_target = None;
+                        self.hotkey_listening = false;
                         self.apply_hotkey_target(target.clone(), Some(binding));
                     }
 
-                    if ui.button("Quitar atajo").clicked() {
+                    if ui.button(s.remove_hotkey).clicked() {
                         self.hotkey_modal_target = None;
+                        self.hotkey_listening = false;
                         self.apply_hotkey_target(target, None);
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Cancelar").clicked() {
+                        if ui.button(s.cancel).clicked() {
                             self.hotkey_modal_target = None;
+                            self.hotkey_listening = false;
+                            self.sync_hotkeys_and_tray();
                         }
                     });
                 });
@@ -2848,6 +3474,7 @@ impl DisplayDeckApp {
             + 1;
 
         let pal = self.palette;
+        let s = self.s();
         let _ = dim_backdrop(ctx, "revert_backdrop");
 
         if let Some(win_resp) = egui::Window::new("revert_modal")
@@ -2865,7 +3492,7 @@ impl DisplayDeckApp {
             )
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("¿Conservar esta configuración de pantallas?")
+                    RichText::new(s.keep_display_config)
                         .size(15.0)
                         .strong()
                         .color(pal.ink_primary),
@@ -2873,7 +3500,8 @@ impl DisplayDeckApp {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(format!(
-                        "Se revertirá automáticamente en {secs} segundos si no confirmas."
+                        "{} {secs} {}",
+                        s.auto_revert_prefix, s.auto_revert_suffix
                     ))
                     .size(13.0)
                     .color(pal.ink_secondary),
@@ -2882,20 +3510,20 @@ impl DisplayDeckApp {
                 ui.horizontal(|ui| {
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Conservar cambios").color(Color32::WHITE).strong())
+                            egui::Button::new(RichText::new(s.keep_changes).color(Color32::WHITE).strong())
                                 .fill(pal.accent),
                         )
                         .clicked()
                     {
                         self.pending_revert = None;
-                        self.show_toast("Cambios confirmados", false);
+                        self.show_toast(s.changes_confirmed, false);
                     }
-                    if ui.button("Revertir ahora").clicked() {
+                    if ui.button(s.revert_now).clicked() {
                         if let Some(rev) = self.pending_revert.take() {
                             let _ = display::apply_captured_config(&rev.previous_config);
                             self.refresh_live();
                             self.load_working_from_selection();
-                            self.show_toast("Configuración revertida", false);
+                            self.show_toast(s.config_reverted, false);
                         }
                     }
                 });
@@ -2912,6 +3540,7 @@ impl DisplayDeckApp {
         }
 
         let pal = self.palette;
+        let s = self.s();
         if dim_backdrop(ctx, "close_backdrop") {
             self.show_close_modal = false;
             return;
@@ -2933,7 +3562,7 @@ impl DisplayDeckApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("¿Qué deseas hacer al cerrar?")
+                        RichText::new(s.close_modal_title)
                             .size(15.5)
                             .strong()
                             .color(pal.ink_primary),
@@ -2958,23 +3587,20 @@ impl DisplayDeckApp {
 
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Si minimizas a la bandeja, tus atajos globales seguirán activos.")
+                    RichText::new(s.close_modal_desc)
                         .size(12.5)
                         .color(pal.ink_secondary),
                 );
                 ui.add_space(10.0);
 
-                ui.checkbox(
-                    &mut self.remember_close_choice,
-                    "Recordar mi elección (configurable en Ajustes)",
-                );
+                ui.checkbox(&mut self.remember_close_choice, s.remember_choice);
 
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Minimizar a la bandeja")
+                                RichText::new(s.close_minimize)
                                     .color(Color32::WHITE)
                                     .strong(),
                             )
@@ -2995,7 +3621,7 @@ impl DisplayDeckApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Cerrar por completo").color(pal.danger),
+                                RichText::new(s.close_exit).color(pal.danger),
                             )
                             .fill(pal.bg_elevated)
                             .stroke(Stroke::new(1.0_f32, pal.hairline)),
@@ -3017,6 +3643,183 @@ impl DisplayDeckApp {
             ctx.move_to_top(win_resp.response.layer_id);
         }
     }
+}
+
+const WIN_VK_MAP: &[(i32, &str)] = &[
+    (0x08, "Backspace"),
+    (0x09, "Tab"),
+    (0x0D, "Enter"),
+    (0x13, "Pause"),
+    (0x14, "CapsLock"),
+    (0x20, "Space"),
+    (0x21, "PageUp"),
+    (0x22, "PageDown"),
+    (0x23, "End"),
+    (0x24, "Home"),
+    (0x25, "ArrowLeft"),
+    (0x26, "ArrowUp"),
+    (0x27, "ArrowRight"),
+    (0x28, "ArrowDown"),
+    (0x2C, "PrintScreen"),
+    (0x2D, "Insert"),
+    (0x2E, "Delete"),
+    (0x30, "Digit0"),
+    (0x31, "Digit1"),
+    (0x32, "Digit2"),
+    (0x33, "Digit3"),
+    (0x34, "Digit4"),
+    (0x35, "Digit5"),
+    (0x36, "Digit6"),
+    (0x37, "Digit7"),
+    (0x38, "Digit8"),
+    (0x39, "Digit9"),
+    (0x41, "KeyA"),
+    (0x42, "KeyB"),
+    (0x43, "KeyC"),
+    (0x44, "KeyD"),
+    (0x45, "KeyE"),
+    (0x46, "KeyF"),
+    (0x47, "KeyG"),
+    (0x48, "KeyH"),
+    (0x49, "KeyI"),
+    (0x4A, "KeyJ"),
+    (0x4B, "KeyK"),
+    (0x4C, "KeyL"),
+    (0x4D, "KeyM"),
+    (0x4E, "KeyN"),
+    (0x4F, "KeyO"),
+    (0x50, "KeyP"),
+    (0x51, "KeyQ"),
+    (0x52, "KeyR"),
+    (0x53, "KeyS"),
+    (0x54, "KeyT"),
+    (0x55, "KeyU"),
+    (0x56, "KeyV"),
+    (0x57, "KeyW"),
+    (0x58, "KeyX"),
+    (0x59, "KeyY"),
+    (0x5A, "KeyZ"),
+    (0x60, "Numpad0"),
+    (0x61, "Numpad1"),
+    (0x62, "Numpad2"),
+    (0x63, "Numpad3"),
+    (0x64, "Numpad4"),
+    (0x65, "Numpad5"),
+    (0x66, "Numpad6"),
+    (0x67, "Numpad7"),
+    (0x68, "Numpad8"),
+    (0x69, "Numpad9"),
+    (0x6A, "NumpadMultiply"),
+    (0x6B, "NumpadAdd"),
+    (0x6D, "NumpadSubtract"),
+    (0x6E, "NumpadDecimal"),
+    (0x6F, "NumpadDivide"),
+    (0x70, "F1"),
+    (0x71, "F2"),
+    (0x72, "F3"),
+    (0x73, "F4"),
+    (0x74, "F5"),
+    (0x75, "F6"),
+    (0x76, "F7"),
+    (0x77, "F8"),
+    (0x78, "F9"),
+    (0x79, "F10"),
+    (0x7A, "F11"),
+    (0x7B, "F12"),
+    (0x7C, "F13"),
+    (0x7D, "F14"),
+    (0x7E, "F15"),
+    (0x7F, "F16"),
+    (0x80, "F17"),
+    (0x81, "F18"),
+    (0x82, "F19"),
+    (0x83, "F20"),
+    (0x84, "F21"),
+    (0x85, "F22"),
+    (0x86, "F23"),
+    (0x87, "F24"),
+    (0x90, "NumLock"),
+    (0x91, "ScrollLock"),
+    (0xAD, "AudioVolumeMute"),
+    (0xAE, "AudioVolumeDown"),
+    (0xAF, "AudioVolumeUp"),
+    (0xB0, "MediaTrackNext"),
+    (0xB1, "MediaTrackPrevious"),
+    (0xB2, "MediaStop"),
+    (0xB3, "MediaPlayPause"),
+    (0xBA, "Semicolon"),
+    (0xBB, "Equal"),
+    (0xBC, "Comma"),
+    (0xBD, "Minus"),
+    (0xBE, "Period"),
+    (0xBF, "Slash"),
+    (0xC0, "Backquote"),
+    (0xDB, "BracketLeft"),
+    (0xDC, "Backslash"),
+    (0xDD, "BracketRight"),
+    (0xDE, "Quote"),
+];
+
+fn snapshot_vk_state() -> [bool; 256] {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    let mut state = [false; 256];
+    unsafe {
+        state[0x1B] = (GetAsyncKeyState(0x1B) as u16 & 0x8000) != 0;
+        for &(vk, _) in WIN_VK_MAP {
+            state[vk as usize] = (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+        }
+    }
+    state
+}
+
+fn live_windows_modifiers() -> (bool, bool, bool, bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    };
+    unsafe {
+        let down = |vk: i32| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+        let ctrl = down(VK_CONTROL.0 as i32);
+        let alt = down(VK_MENU.0 as i32);
+        let shift = down(VK_SHIFT.0 as i32);
+        let win_key = down(VK_LWIN.0 as i32) || down(VK_RWIN.0 as i32);
+        (ctrl, alt, shift, win_key)
+    }
+}
+
+fn enable_monitor_without_collision(monitors: &mut [MonitorSummary], idx: usize) {
+    let max_right = monitors
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| *i != idx && m.active)
+        .map(|(_, m)| m.x + m.width as i32)
+        .max()
+        .unwrap_or(0);
+
+    let Some(target) = monitors.get(idx).cloned() else {
+        return;
+    };
+    let w = if target.width == 0 { 1920 } else { target.width };
+    let h = if target.height == 0 { 1080 } else { target.height };
+
+    let collides = monitors.iter().enumerate().any(|(i, m)| {
+        i != idx
+            && m.active
+            && target.x < m.x + m.width as i32
+            && target.x + w as i32 > m.x
+            && target.y < m.y + m.height as i32
+            && target.y + h as i32 > m.y
+    });
+
+    if let Some(m) = monitors.get_mut(idx) {
+        m.active = true;
+        m.width = w;
+        m.height = h;
+        if collides {
+            m.x = max_right;
+            m.y = 0;
+        }
+    }
+    display::normalize_monitor_positions(monitors);
 }
 
 fn dim_backdrop(ctx: &egui::Context, id: &str) -> bool {
@@ -3045,15 +3848,22 @@ fn ghost_icon_btn(
     label: &str,
     tooltip: &str,
 ) -> bool {
-    ui.add(
-        egui::Button::image_and_text(
-            icons::svg_icon(uri, bytes, 14.0, Some(pal.ink_secondary)),
-            RichText::new(label).size(12.5).color(pal.ink_primary),
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.add(
+            egui::Button::image_and_text(
+                icons::svg_icon(uri, bytes, 14.0, Some(pal.ink_secondary)),
+                RichText::new(label).size(12.5).color(pal.ink_primary),
+            )
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .min_size(Vec2::new(0.0, 28.0)),
         )
-        .fill(Color32::TRANSPARENT),
-    )
-    .on_hover_text(tooltip)
-    .clicked()
+        .on_hover_text(tooltip)
+        .clicked()
+    })
+    .inner
 }
 
 fn flush_win_btn(
@@ -3167,7 +3977,7 @@ fn sidebar_live_row(
         .clicked()
 }
 
-fn setup_fonts(ctx: &egui::Context) {
+fn setup_fonts(ctx: &egui::Context, lang: Language) {
     let mut fonts = FontDefinitions::default();
 
     // Remove heavy unused bundled fonts to reduce memory footprint
@@ -3183,6 +3993,31 @@ fn setup_fonts(ctx: &egui::Context) {
         if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
             family.clear();
             family.push("segoe_ui".to_owned());
+        }
+    }
+
+    let cjk_candidates: &[&str] = match lang {
+        Language::Ja => &[
+            "C:\\Windows\\Fonts\\YuGothR.ttc",
+            "C:\\Windows\\Fonts\\meiryo.ttc",
+            "C:\\Windows\\Fonts\\msgothic.ttc",
+        ],
+        Language::Zh => &[
+            "C:\\Windows\\Fonts\\msyh.ttc",
+            "C:\\Windows\\Fonts\\simhei.ttf",
+        ],
+        Language::Ko => &["C:\\Windows\\Fonts\\malgun.ttf"],
+        _ => &[],
+    };
+    for path in cjk_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("cjk_fallback".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
+                family.push("cjk_fallback".to_owned());
+            }
+            break;
         }
     }
 
@@ -3294,58 +4129,4 @@ fn pick_json_file(save: bool) -> Option<std::path::PathBuf> {
     }
     let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
     Some(std::path::PathBuf::from(String::from_utf16_lossy(&file_buf[..end])))
-}
-
-fn egui_key_to_code_name(key: Key) -> Option<&'static str> {
-    match key {
-        Key::Num0 => Some("Digit0"),
-        Key::Num1 => Some("Digit1"),
-        Key::Num2 => Some("Digit2"),
-        Key::Num3 => Some("Digit3"),
-        Key::Num4 => Some("Digit4"),
-        Key::Num5 => Some("Digit5"),
-        Key::Num6 => Some("Digit6"),
-        Key::Num7 => Some("Digit7"),
-        Key::Num8 => Some("Digit8"),
-        Key::Num9 => Some("Digit9"),
-        Key::A => Some("KeyA"),
-        Key::B => Some("KeyB"),
-        Key::C => Some("KeyC"),
-        Key::D => Some("KeyD"),
-        Key::E => Some("KeyE"),
-        Key::F => Some("KeyF"),
-        Key::G => Some("KeyG"),
-        Key::H => Some("KeyH"),
-        Key::I => Some("KeyI"),
-        Key::J => Some("KeyJ"),
-        Key::K => Some("KeyK"),
-        Key::L => Some("KeyL"),
-        Key::M => Some("KeyM"),
-        Key::N => Some("KeyN"),
-        Key::O => Some("KeyO"),
-        Key::P => Some("KeyP"),
-        Key::Q => Some("KeyQ"),
-        Key::R => Some("KeyR"),
-        Key::S => Some("KeyS"),
-        Key::T => Some("KeyT"),
-        Key::U => Some("KeyU"),
-        Key::V => Some("KeyV"),
-        Key::W => Some("KeyW"),
-        Key::X => Some("KeyX"),
-        Key::Y => Some("KeyY"),
-        Key::Z => Some("KeyZ"),
-        Key::F1 => Some("F1"),
-        Key::F2 => Some("F2"),
-        Key::F3 => Some("F3"),
-        Key::F4 => Some("F4"),
-        Key::F5 => Some("F5"),
-        Key::F6 => Some("F6"),
-        Key::F7 => Some("F7"),
-        Key::F8 => Some("F8"),
-        Key::F9 => Some("F9"),
-        Key::F10 => Some("F10"),
-        Key::F11 => Some("F11"),
-        Key::F12 => Some("F12"),
-        _ => None,
-    }
 }

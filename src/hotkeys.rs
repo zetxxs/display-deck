@@ -29,12 +29,16 @@ impl HotkeyManager {
         })
     }
 
-    pub fn sync_all(&mut self, profiles: &[DisplayProfile], settings: &AppSettings) -> Vec<String> {
+    pub fn unregister_all(&mut self) {
         if !self.registered.is_empty() {
             let _ = self.manager.unregister_all(&self.registered);
             self.registered.clear();
             self.id_to_action.clear();
         }
+    }
+
+    pub fn sync_all(&mut self, profiles: &[DisplayProfile], settings: &AppSettings) -> Vec<String> {
+        self.unregister_all();
 
         let mut warnings = Vec::new();
 
@@ -201,6 +205,18 @@ pub fn parse_key_code(key: &str) -> Option<Code> {
         "F10" => Some(Code::F10),
         "F11" => Some(Code::F11),
         "F12" => Some(Code::F12),
+        "F13" => Some(Code::F13),
+        "F14" => Some(Code::F14),
+        "F15" => Some(Code::F15),
+        "F16" => Some(Code::F16),
+        "F17" => Some(Code::F17),
+        "F18" => Some(Code::F18),
+        "F19" => Some(Code::F19),
+        "F20" => Some(Code::F20),
+        "F21" => Some(Code::F21),
+        "F22" => Some(Code::F22),
+        "F23" => Some(Code::F23),
+        "F24" => Some(Code::F24),
         "Numpad0" => Some(Code::Numpad0),
         "Numpad1" => Some(Code::Numpad1),
         "Numpad2" => Some(Code::Numpad2),
@@ -211,6 +227,48 @@ pub fn parse_key_code(key: &str) -> Option<Code> {
         "Numpad7" => Some(Code::Numpad7),
         "Numpad8" => Some(Code::Numpad8),
         "Numpad9" => Some(Code::Numpad9),
+        "NumpadAdd" => Some(Code::NumpadAdd),
+        "NumpadSubtract" => Some(Code::NumpadSubtract),
+        "NumpadMultiply" => Some(Code::NumpadMultiply),
+        "NumpadDivide" => Some(Code::NumpadDivide),
+        "NumpadDecimal" => Some(Code::NumpadDecimal),
+        "Space" => Some(Code::Space),
+        "Tab" => Some(Code::Tab),
+        "Enter" => Some(Code::Enter),
+        "Backspace" => Some(Code::Backspace),
+        "Insert" => Some(Code::Insert),
+        "Delete" => Some(Code::Delete),
+        "Home" => Some(Code::Home),
+        "End" => Some(Code::End),
+        "PageUp" => Some(Code::PageUp),
+        "PageDown" => Some(Code::PageDown),
+        "ArrowUp" => Some(Code::ArrowUp),
+        "ArrowDown" => Some(Code::ArrowDown),
+        "ArrowLeft" => Some(Code::ArrowLeft),
+        "ArrowRight" => Some(Code::ArrowRight),
+        "PrintScreen" => Some(Code::PrintScreen),
+        "ScrollLock" => Some(Code::ScrollLock),
+        "Pause" => Some(Code::Pause),
+        "CapsLock" => Some(Code::CapsLock),
+        "NumLock" => Some(Code::NumLock),
+        "Backquote" => Some(Code::Backquote),
+        "Minus" => Some(Code::Minus),
+        "Equal" => Some(Code::Equal),
+        "BracketLeft" => Some(Code::BracketLeft),
+        "BracketRight" => Some(Code::BracketRight),
+        "Semicolon" => Some(Code::Semicolon),
+        "Quote" => Some(Code::Quote),
+        "Comma" => Some(Code::Comma),
+        "Period" => Some(Code::Period),
+        "Slash" => Some(Code::Slash),
+        "Backslash" => Some(Code::Backslash),
+        "AudioVolumeMute" => Some(Code::AudioVolumeMute),
+        "AudioVolumeDown" => Some(Code::AudioVolumeDown),
+        "AudioVolumeUp" => Some(Code::AudioVolumeUp),
+        "MediaTrackNext" => Some(Code::MediaTrackNext),
+        "MediaTrackPrevious" => Some(Code::MediaTrackPrevious),
+        "MediaStop" => Some(Code::MediaStop),
+        "MediaPlayPause" => Some(Code::MediaPlayPause),
         _ => None,
     }
 }
@@ -238,6 +296,20 @@ mod tests {
             key: "F9".to_string(),
         };
         assert!(binding_to_hotkey(&f_key).is_some());
+
+        for k in [
+            "End",
+            "Insert",
+            "Delete",
+            "F13",
+            "F20",
+            "F24",
+            "NumpadAdd",
+            "PrintScreen",
+            "MediaPlayPause",
+        ] {
+            assert!(parse_key_code(k).is_some(), "Expected {k} to parse");
+        }
     }
 
     #[test]

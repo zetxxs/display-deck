@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0] - 2026-12-22
+
+### Added
+- **Multi-Language Support (16 Languages + System Auto-Detection)**: Dedicated **Language** tab in Settings with automatic Windows UI language detection (`GetUserDefaultUILanguage`) and dynamic CJK system font fallback for Japanese, Chinese, and Korean.
+- **Native GitHub Auto-Updater**: Dedicated **Updates** tab in Settings using WinHTTP (`github.com/.../releases/latest` redirect check + optional automatic download/install and `--relaunch` mutex handoff).
+- **Live Audio Selector**: Added default audio playback switcher directly in the **Current State** view and automatic capture of the active audio device when saving/updating profiles.
+- **Full-Keyboard Hotkey Recorder**: Click-to-record capture box supporting standalone keys and combinations across `F1`–`F24`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `Numpad`, arrows, punctuation, and media keys, with automatic stop on focus loss.
+
+### Fixed
+- **Profile Monitor Persistence & Newly Connected Monitors**: Applying or editing a saved profile now preserves disabled monitors (e.g. TVs), keeps unsaved edit state when previewing in Windows, and shows newly plugged monitors as disabled by default without altering saved profiles.
+- **Responsive Fullscreen Layout**: Removed the fixed width cap and expanded the 2D monitor stage and 4-column inspector on wide/maximized windows.
+- **UI & Process Polish**: Fixed `+ Guardar perfil` button padding, toast notification wrapping/dismissal, and Windows Task Manager `FileDescription` (`DisplayDeck`).
+
+### Performance
+- Eliminated per-frame deep clones of `DisplayProfile` and audio device lists in UI rendering.
+- Cleared mode caches on tray minimize and skipped UI layout/painting while hidden in the tray.
+
 ## [0.2.0] - 2026-12-21
 
 ### Changed

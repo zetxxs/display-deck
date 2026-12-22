@@ -479,6 +479,27 @@ pub fn capture_current_config() -> Result<CapturedDisplayConfig, String> {
     })
 }
 
+pub fn merge_live_monitors_as_disabled(
+    profile_monitors: &[MonitorSummary],
+    live_monitors: &[MonitorSummary],
+) -> Vec<MonitorSummary> {
+    let mut merged = profile_monitors.to_vec();
+    for live in live_monitors {
+        let already_present = merged.iter().any(|m| {
+            (m.adapter_path == live.adapter_path && m.target_id == live.target_id)
+                || (!live.device_path.is_empty() && m.device_path == live.device_path)
+        });
+        if !already_present {
+            let mut extra = live.clone();
+            extra.index = merged.len() + 1;
+            extra.active = false;
+            extra.is_primary = false;
+            merged.push(extra);
+        }
+    }
+    merged
+}
+
 pub fn normalize_monitor_positions(monitors: &mut [MonitorSummary]) {
     let primary_idx = monitors
         .iter()
@@ -613,24 +634,35 @@ pub fn apply_monitor_edits(
             .unwrap_or_default();
         let target_key = (adapter_path, path.targetInfo.id);
 
-        let Some(mon) = monitor_by_key.get(&target_key) else {
-            continue;
-        };
+        match monitor_by_key.get(&target_key) {
+            None => {
+                // Target not present in profile/edits (e.g. newly plugged monitor): disable it
+                path.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
+                path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            }
+            Some(mon) if !mon.active => {
+                path.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
+                path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            }
+            Some(mon) => {
+                if (path.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0 {
+                    if !active_targets_done.contains(&target_key) {
+                        active_targets_done.insert(target_key);
+                        active_sources_per_adapter
+                            .entry(luid_key(path.sourceInfo.adapterId))
+                            .or_default()
+                            .insert(path.sourceInfo.id);
 
-        if !mon.active {
-            path.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
-            path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-        } else if (path.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0
-            && !active_targets_done.contains(&target_key)
-        {
-            active_targets_done.insert(target_key);
-            active_sources_per_adapter
-                .entry(luid_key(path.sourceInfo.adapterId))
-                .or_default()
-                .insert(path.sourceInfo.id);
-
-            apply_mon_settings_to_path(path, &mut modes, mon);
+                        apply_mon_settings_to_path(path, &mut modes, mon);
+                    } else {
+                        path.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
+                        path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                        path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                    }
+                }
+            }
         }
     }
 
@@ -641,6 +673,9 @@ pub fn apply_monitor_edits(
         }
 
         for (idx, path) in paths.iter_mut().enumerate() {
+            if !path.targetInfo.targetAvailable.as_bool() {
+                continue;
+            }
             let orig_luid = (
                 base_paths[idx].target_info.adapter_id.low_part,
                 base_paths[idx].target_info.adapter_id.high_part,
@@ -665,6 +700,10 @@ pub fn apply_monitor_edits(
             apply_mon_settings_to_path(path, &mut modes, mon);
             break;
         }
+    }
+
+    if !paths.iter().any(|p| (p.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0) {
+        return Err("Debe quedar al menos un monitor activo".to_string());
     }
 
     apply_raw_ccd(&mut paths, &mut modes)?;
@@ -1007,6 +1046,16 @@ fn deserialize_mode(m: &ModeInfoData, remap: &HashMap<(u32, i32), LUID>) -> DISP
 }
 
 pub fn apply_profile(profile: &DisplayProfile) -> Result<(), String> {
+    if !profile.monitors.is_empty() {
+        let current = capture_current_config()?;
+        return apply_monitor_edits(
+            &current.paths,
+            &current.modes,
+            &current.adapters,
+            &profile.monitors,
+        );
+    }
+
     if profile.paths.is_empty() {
         return Err("El perfil no contiene rutas de pantalla válidas".to_string());
     }
@@ -1431,5 +1480,32 @@ mod tests {
         ];
         let (sx, sy) = snap_monitor_position(&mons, 1, 1940, 18);
         assert_eq!((sx, sy), (1920, 0));
+    }
+
+    #[test]
+    fn merge_live_monitors_appends_new_as_disabled() {
+        let mut p1 = dummy_mon(1, 0, 0, 1920, 1080, true);
+        p1.adapter_path = "gpu0".to_string();
+        let mut p2 = dummy_mon(2, 1920, 0, 1920, 1080, false);
+        p2.adapter_path = "gpu0".to_string();
+        p2.active = false;
+
+        let mut live1 = p1.clone();
+        live1.active = true;
+        let mut live2 = p2.clone();
+        live2.active = true;
+        let mut live3 = dummy_mon(3, 3840, 0, 3840, 2160, false);
+        live3.adapter_path = "gpu0".to_string();
+        live3.friendly_name = "AndroidTV".to_string();
+        live3.active = true;
+
+        let merged = merge_live_monitors_as_disabled(&[p1, p2], &[live1, live2, live3]);
+        assert_eq!(merged.len(), 3);
+        assert!(merged[0].active);
+        assert!(!merged[1].active);
+        assert!(!merged[2].active);
+        assert!(!merged[2].is_primary);
+        assert_eq!(merged[2].friendly_name, "AndroidTV");
+        assert_eq!(merged[2].index, 3);
     }
 }

@@ -14,6 +14,16 @@ pub enum CloseBehavior {
     Exit,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateCheckFrequency {
+    Never,
+    OnStartup,
+    #[default]
+    Daily,
+    Weekly,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
     #[serde(default)]
@@ -32,6 +42,16 @@ pub struct AppSettings {
     pub next_profile_hotkey: Option<HotkeyBinding>,
     #[serde(default)]
     pub turn_off_hotkey: Option<HotkeyBinding>,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub auto_install_updates: bool,
+    #[serde(default)]
+    pub update_check_frequency: UpdateCheckFrequency,
+    #[serde(default)]
+    pub last_update_check_unix: u64,
 }
 
 fn default_true() -> bool {
@@ -40,6 +60,10 @@ fn default_true() -> bool {
 
 fn default_accent() -> String {
     "orange".to_string()
+}
+
+fn default_language() -> String {
+    "auto".to_string()
 }
 
 impl Default for AppSettings {
@@ -53,6 +77,11 @@ impl Default for AppSettings {
             light_mode: false,
             next_profile_hotkey: None,
             turn_off_hotkey: None,
+            language: default_language(),
+            auto_check_updates: true,
+            auto_install_updates: false,
+            update_check_frequency: UpdateCheckFrequency::Daily,
+            last_update_check_unix: 0,
         }
     }
 }
@@ -98,10 +127,35 @@ fn pretty_key_name(key: &str) -> String {
     if let Some(rest) = key.strip_prefix("Key") {
         return rest.to_string();
     }
-    if let Some(rest) = key.strip_prefix("Numpad") {
-        return format!("Num {rest}");
+    match key {
+        "NumpadAdd" => "Num +".to_string(),
+        "NumpadSubtract" => "Num -".to_string(),
+        "NumpadMultiply" => "Num *".to_string(),
+        "NumpadDivide" => "Num /".to_string(),
+        "NumpadDecimal" => "Num .".to_string(),
+        "Insert" => "Ins".to_string(),
+        "Delete" => "Del".to_string(),
+        "PageUp" => "PgUp".to_string(),
+        "PageDown" => "PgDn".to_string(),
+        "PrintScreen" => "PrtSc".to_string(),
+        "ArrowUp" => "Up".to_string(),
+        "ArrowDown" => "Down".to_string(),
+        "ArrowLeft" => "Left".to_string(),
+        "ArrowRight" => "Right".to_string(),
+        "AudioVolumeUp" => "Vol +".to_string(),
+        "AudioVolumeDown" => "Vol -".to_string(),
+        "AudioVolumeMute" => "Mute".to_string(),
+        "MediaPlayPause" => "Play/Pause".to_string(),
+        "MediaTrackNext" => "Next".to_string(),
+        "MediaTrackPrevious" => "Prev".to_string(),
+        "MediaStop" => "Stop".to_string(),
+        _ => {
+            if let Some(rest) = key.strip_prefix("Numpad") {
+                return format!("Num {rest}");
+            }
+            key.to_string()
+        }
     }
-    key.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

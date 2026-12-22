@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::i18n::{self, Language};
 use crate::profile::DisplayProfile;
 use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -19,35 +20,39 @@ pub struct TrayManager {
 }
 
 impl TrayManager {
-    pub fn new(profiles: &[DisplayProfile]) -> Result<Self, String> {
+    pub fn new(profiles: &[DisplayProfile], lang: Language) -> Result<Self, String> {
+        let s = i18n::tr(lang);
         let icon = build_tray_icon()?;
-        let menu = build_menu(profiles)?;
+        let menu = build_menu(profiles, lang)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("DisplayDeck: perfiles de monitores")
+            .with_tooltip(s.tray_tooltip)
             .with_icon(icon)
             .build()
             .map_err(|e| format!("No se pudo crear el icono de bandeja: {e}"))?;
         Ok(Self { tray })
     }
 
-    pub fn rebuild_menu(&self, profiles: &[DisplayProfile]) -> Result<(), String> {
-        let menu = build_menu(profiles)?;
+    pub fn rebuild_menu(&self, profiles: &[DisplayProfile], lang: Language) -> Result<(), String> {
+        let s = i18n::tr(lang);
+        let menu = build_menu(profiles, lang)?;
         self.tray.set_menu(Some(Box::new(menu)));
+        let _ = self.tray.set_tooltip(Some(s.tray_tooltip));
         Ok(())
     }
 }
 
-fn build_menu(profiles: &[DisplayProfile]) -> Result<Menu, String> {
+fn build_menu(profiles: &[DisplayProfile], lang: Language) -> Result<Menu, String> {
+    let s = i18n::tr(lang);
     let menu = Menu::new();
     if profiles.is_empty() {
-        let empty = MenuItem::new("Sin perfiles guardados", false, None);
+        let empty = MenuItem::new(s.tray_no_profiles, false, None);
         menu.append(&empty)
             .map_err(|e| format!("Error en menú de bandeja: {e}"))?;
     } else {
         let quick_next = MenuItem::with_id(
             ACTION_NEXT_PROFILE,
-            "Cambiar rápido (siguiente perfil)",
+            s.tray_quick_next,
             true,
             None,
         );
@@ -74,10 +79,10 @@ fn build_menu(profiles: &[DisplayProfile]) -> Result<Menu, String> {
     menu.append(&PredefinedMenuItem::separator())
         .map_err(|e| format!("Error en menú de bandeja: {e}"))?;
 
-    let solo_item = MenuItem::with_id(ACTION_SOLO_PRIMARY, "Solo pantalla principal", true, None);
-    let extend_item = MenuItem::with_id(ACTION_EXTEND_ALL, "Extender todas", true, None);
-    let clone_item = MenuItem::with_id(ACTION_CLONE_ALL, "Duplicar pantallas", true, None);
-    let save_item = MenuItem::with_id(ACTION_QUICK_SAVE, "Guardar layout actual...", true, None);
+    let solo_item = MenuItem::with_id(ACTION_SOLO_PRIMARY, s.tray_solo_primary, true, None);
+    let extend_item = MenuItem::with_id(ACTION_EXTEND_ALL, s.tray_extend_all, true, None);
+    let clone_item = MenuItem::with_id(ACTION_CLONE_ALL, s.tray_clone_all, true, None);
+    let save_item = MenuItem::with_id(ACTION_QUICK_SAVE, s.tray_save_current, true, None);
 
     menu.append(&solo_item)
         .and_then(|_| menu.append(&extend_item))
@@ -86,9 +91,9 @@ fn build_menu(profiles: &[DisplayProfile]) -> Result<Menu, String> {
         .and_then(|_| menu.append(&PredefinedMenuItem::separator()))
         .map_err(|e| format!("Error en menú de bandeja: {e}"))?;
 
-    let off_item = MenuItem::with_id(ACTION_OFF, "Apagar monitores", true, None);
-    let show_item = MenuItem::with_id(ACTION_SHOW, "Abrir DisplayDeck", true, None);
-    let quit_item = MenuItem::with_id(ACTION_QUIT, "Salir", true, None);
+    let off_item = MenuItem::with_id(ACTION_OFF, s.tray_turn_off, true, None);
+    let show_item = MenuItem::with_id(ACTION_SHOW, s.tray_open, true, None);
+    let quit_item = MenuItem::with_id(ACTION_QUIT, s.tray_quit, true, None);
 
     menu.append(&off_item)
         .and_then(|_| menu.append(&show_item))

@@ -6,10 +6,12 @@ mod audio;
 mod autostart;
 mod display;
 mod hotkeys;
+mod i18n;
 mod icons;
 mod profile;
 mod tray;
 mod ui;
+mod updater;
 
 use crate::hotkeys::{HotkeyAction, HotkeyManager};
 use crate::profile::DisplayProfile;
@@ -58,20 +60,28 @@ pub fn show_main_window_native() {
     }
 }
 
-fn acquire_single_instance_or_focus() -> Option<windows::Win32::Foundation::HANDLE> {
+fn acquire_single_instance_or_focus(wait_for_release: bool) -> Option<windows::Win32::Foundation::HANDLE> {
     unsafe {
         use windows::core::w;
         use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
         use windows::Win32::System::Threading::CreateMutexW;
 
-        let handle =
-            CreateMutexW(None, false, w!("Local\\DisplayDeck_SingleInstance_Mutex")).ok()?;
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            let _ = windows::Win32::Foundation::CloseHandle(handle);
-            show_main_window_native();
-            return None;
+        let attempts = if wait_for_release { 50 } else { 1 };
+        for i in 0..attempts {
+            let handle =
+                CreateMutexW(None, false, w!("Local\\DisplayDeck_SingleInstance_Mutex")).ok()?;
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+                if wait_for_release && i + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                show_main_window_native();
+                return None;
+            }
+            return Some(handle);
         }
-        Some(handle)
+        None
     }
 }
 
@@ -95,6 +105,9 @@ fn handle_cli_if_present() -> Option<i32> {
         match args[i].as_str() {
             "--minimized" => {
                 start_minimized = true;
+                i += 1;
+            }
+            "--relaunch" => {
                 i += 1;
             }
             "--help" | "-h" => {
@@ -186,6 +199,9 @@ fn handle_cli_if_present() -> Option<i32> {
                 };
                 match display::capture_current_config() {
                     Ok(cfg) => {
+                        let default_audio = audio::list_playback_devices()
+                            .into_iter()
+                            .find(|d| d.is_default);
                         let prof = DisplayProfile {
                             id: profile::generate_profile_id(name),
                             name: name.clone(),
@@ -195,8 +211,8 @@ fn handle_cli_if_present() -> Option<i32> {
                             adapters: cfg.adapters,
                             paths: cfg.paths,
                             modes: cfg.modes,
-                            audio_device_id: None,
-                            audio_device_name: None,
+                            audio_device_id: default_audio.as_ref().map(|d| d.id.clone()),
+                            audio_device_name: default_audio.map(|d| d.name),
                         };
                         match profile::save_profile(&prof) {
                             Ok(()) => {
@@ -235,11 +251,14 @@ fn handle_cli_if_present() -> Option<i32> {
 }
 
 fn main() -> eframe::Result<()> {
+    updater::cleanup_old_binary();
+
     if let Some(exit_code) = handle_cli_if_present() {
         std::process::exit(exit_code);
     }
 
-    let _single_instance = match acquire_single_instance_or_focus() {
+    let wait_relaunch = std::env::args().any(|a| a == "--relaunch");
+    let _single_instance = match acquire_single_instance_or_focus(wait_relaunch) {
         Some(h) => h,
         None => std::process::exit(0),
     };
@@ -260,7 +279,8 @@ fn main() -> eframe::Result<()> {
         let _ = hm.sync_all(&profiles, &settings);
     }
 
-    let tray_manager = TrayManager::new(&profiles).ok();
+    let tray_lang = i18n::resolve_language(&settings.language);
+    let tray_manager = TrayManager::new(&profiles, tray_lang).ok();
 
     let (event_tx, event_rx) = unbounded::<AppEvent>();
     let (rgba, w, h) = tray::generate_icon_rgba();
@@ -295,6 +315,7 @@ fn main() -> eframe::Result<()> {
         trim_process_memory();
     }
 
+    let tx_ui = event_tx.clone();
     eframe::run_native(
         "DisplayDeck",
         native_options,
@@ -466,6 +487,7 @@ fn main() -> eframe::Result<()> {
                 settings_for_ui,
                 hotkey_manager,
                 tray_manager,
+                tx_ui,
                 event_rx,
                 visible_for_ui,
                 last_id_for_ui,

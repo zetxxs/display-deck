@@ -19,7 +19,7 @@ fn main() {
     let mut res = winres::WindowsResource::new();
     res.set_icon("assets/display-deck.ico");
     res.set("ProductName", "DisplayDeck");
-    res.set("FileDescription", "Gestor moderno de perfiles de monitores");
+    res.set("FileDescription", "DisplayDeck");
     res.set("LegalCopyright", "GPL-3.0-or-later");
     res.compile().expect("Failed to compile Windows resources");
 }
