@@ -5,6 +5,7 @@
 mod audio;
 mod autostart;
 mod display;
+mod flyout;
 mod hotkeys;
 mod i18n;
 mod icons;
@@ -16,10 +17,7 @@ mod updater;
 
 use crate::hotkeys::{HotkeyAction, HotkeyManager};
 use crate::profile::DisplayProfile;
-use crate::tray::{
-    TrayManager, ACTION_CLONE_ALL, ACTION_EXTEND_ALL, ACTION_NEXT_PROFILE, ACTION_OFF,
-    ACTION_QUICK_SAVE, ACTION_QUIT, ACTION_SHOW, ACTION_SOLO_PRIMARY, PROFILE_PREFIX,
-};
+use crate::tray::TrayManager;
 use crate::ui::{AppEvent, DisplayDeckApp};
 use crossbeam_channel::{select, unbounded};
 use eframe::egui::{IconData, ViewportBuilder};
@@ -27,7 +25,6 @@ use global_hotkey::GlobalHotKeyEvent;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 pub fn trim_process_memory() {
@@ -219,6 +216,7 @@ fn handle_cli_if_present() -> Option<i32> {
                         let comm_audio = audio_devices
                             .iter()
                             .find(|d| d.is_default_communications)
+                            .filter(|d| default_audio.as_ref().map(|def| def.id.as_str()) != Some(d.id.as_str()))
                             .cloned();
                         let prof = DisplayProfile {
                             id: profile::generate_profile_id(name),
@@ -391,7 +389,6 @@ fn main() -> eframe::Result<()> {
 
             // Event-driven listener: blocks with 0% CPU until a tray or hotkey event arrives.
             std::thread::spawn(move || {
-                let menu_rx = MenuEvent::receiver();
                 let tray_rx = TrayIconEvent::receiver();
                 let hk_rx = GlobalHotKeyEvent::receiver();
 
@@ -454,72 +451,93 @@ fn main() -> eframe::Result<()> {
 
                 loop {
                     select! {
-                        recv(menu_rx) -> msg => {
-                            if let Ok(ev) = msg {
-                                let id = ev.id.0.as_str();
-                                if id == ACTION_SHOW {
-                                    vis_bg.store(true, Ordering::Relaxed);
-                                    show_main_window_native();
-                                    let _ = tx.send(AppEvent::ShowWindow);
-                                    egui_ctx.request_repaint();
-                                } else if id == ACTION_QUICK_SAVE {
-                                    vis_bg.store(true, Ordering::Relaxed);
-                                    show_main_window_native();
-                                    let _ = tx.send(AppEvent::QuickSave);
-                                    egui_ctx.request_repaint();
-                                } else if id == ACTION_SOLO_PRIMARY {
-                                    if vis_bg.load(Ordering::Relaxed) {
-                                        let _ = tx.send(AppEvent::SoloPrimary);
-                                        egui_ctx.request_repaint();
-                                    } else {
-                                        let _ = display::apply_solo_primary();
-                                    }
-                                } else if id == ACTION_EXTEND_ALL {
-                                    if vis_bg.load(Ordering::Relaxed) {
-                                        let _ = tx.send(AppEvent::ExtendAll);
-                                        egui_ctx.request_repaint();
-                                    } else {
-                                        let _ = display::apply_extend_all();
-                                    }
-                                } else if id == ACTION_CLONE_ALL {
-                                    if vis_bg.load(Ordering::Relaxed) {
-                                        let _ = tx.send(AppEvent::CloneAll);
-                                        egui_ctx.request_repaint();
-                                    } else {
-                                        let _ = display::apply_clone_all();
-                                    }
-                                } else if id == ACTION_OFF {
-                                    handle_turn_off();
-                                } else if id == ACTION_NEXT_PROFILE {
-                                    handle_next_profile();
-                                } else if id == ACTION_QUIT {
-                                    if !vis_bg.load(Ordering::Relaxed) {
-                                        std::process::exit(0);
-                                    }
-                                    let _ = tx.send(AppEvent::QuitApp);
-                                    egui_ctx.request_repaint();
-                                } else if let Some(pid) = id.strip_prefix(PROFILE_PREFIX) {
-                                    handle_profile_trigger(pid);
-                                }
-                            }
-                        }
                         recv(tray_rx) -> msg => {
-                            if let Ok(
-                                TrayIconEvent::Click {
-                                    button: MouseButton::Left,
-                                    button_state: MouseButtonState::Up,
-                                    ..
+                            if let Ok(ev) = msg {
+                                match ev {
+                                    TrayIconEvent::Click {
+                                        button: MouseButton::Left,
+                                        button_state: MouseButtonState::Up,
+                                        ..
+                                    }
+                                    | TrayIconEvent::DoubleClick {
+                                        button: MouseButton::Left,
+                                        ..
+                                    } => {
+                                        vis_bg.store(true, Ordering::Relaxed);
+                                        show_main_window_native();
+                                        let _ = tx.send(AppEvent::ShowWindow);
+                                        egui_ctx.request_repaint();
+                                    }
+                                    TrayIconEvent::Click {
+                                        button: MouseButton::Right,
+                                        button_state: MouseButtonState::Up,
+                                        ..
+                                    } => {
+                                        let profs = profiles_bg.lock().unwrap().clone();
+                                        let active_id = last_bg.lock().unwrap().clone();
+                                        let sets = settings_bg.lock().unwrap().clone();
+                                        let tx_f = tx.clone();
+                                        let ctx_f = egui_ctx.clone();
+                                        let vis_f = Arc::clone(&vis_bg);
+                                        let profs_f = Arc::clone(&profiles_bg);
+                                        let last_f = Arc::clone(&last_bg);
+                                        flyout::toggle_tray_flyout(profs, active_id, sets, move |act| {
+                                            use flyout::FlyoutAction;
+                                            match act {
+                                                FlyoutAction::ShowMain => {
+                                                    vis_f.store(true, Ordering::Relaxed);
+                                                    show_main_window_native();
+                                                    let _ = tx_f.send(AppEvent::ShowWindow);
+                                                    ctx_f.request_repaint();
+                                                }
+                                                FlyoutAction::EditProfileHotkey(pid) => {
+                                                    vis_f.store(true, Ordering::Relaxed);
+                                                    show_main_window_native();
+                                                    let _ = tx_f.send(AppEvent::EditProfileHotkey(pid));
+                                                    ctx_f.request_repaint();
+                                                }
+                                                FlyoutAction::ApplyProfile(pid) => {
+                                                    *last_f.lock().unwrap() = Some(pid.clone());
+                                                    if vis_f.load(Ordering::Relaxed) {
+                                                        let _ = tx_f.send(AppEvent::ApplyProfileById(pid));
+                                                        ctx_f.request_repaint();
+                                                    } else {
+                                                        let prof = profs_f
+                                                            .lock()
+                                                            .unwrap()
+                                                            .iter()
+                                                            .find(|p| p.id == pid)
+                                                            .cloned();
+                                                        if let Some(p) = prof {
+                                                            if display::apply_profile(&p).is_ok() {
+                                                                let _ = audio::apply_profile_audio(
+                                                                    p.audio_device_id.as_deref(),
+                                                                    p.audio_comm_device_id.as_deref(),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                FlyoutAction::TurnOff => {
+                                                    if vis_f.load(Ordering::Relaxed) {
+                                                        let _ = tx_f.send(AppEvent::TurnOffMonitors);
+                                                        ctx_f.request_repaint();
+                                                    } else {
+                                                        display::turn_off_monitors();
+                                                    }
+                                                }
+                                                FlyoutAction::Quit => {
+                                                    if !vis_f.load(Ordering::Relaxed) {
+                                                        std::process::exit(0);
+                                                    }
+                                                    let _ = tx_f.send(AppEvent::QuitApp);
+                                                    ctx_f.request_repaint();
+                                                }
+                                            }
+                                        });
+                                    }
+                                    _ => {}
                                 }
-                                | TrayIconEvent::DoubleClick {
-                                    button: MouseButton::Left,
-                                    ..
-                                },
-                            ) = msg
-                            {
-                                vis_bg.store(true, Ordering::Relaxed);
-                                show_main_window_native();
-                                let _ = tx.send(AppEvent::ShowWindow);
-                                egui_ctx.request_repaint();
                             }
                         }
                         recv(hk_rx) -> msg => {

@@ -147,15 +147,28 @@ pub fn set_default_communications_device(device_id: &str) -> Result<(), String> 
     set_endpoint_roles(device_id, &[eCommunications])
 }
 
+pub fn set_all_playback_roles(device_id: &str) -> Result<(), String> {
+    set_endpoint_roles(device_id, &[eConsole, eMultimedia, eCommunications])
+}
+
 pub fn apply_profile_audio(
     default_device_id: Option<&str>,
     comm_device_id: Option<&str>,
 ) -> Result<(), String> {
-    if let Some(id) = default_device_id.filter(|id| !id.is_empty()) {
-        set_default_playback_device(id)?;
-    }
-    if let Some(id) = comm_device_id.filter(|id| !id.is_empty()) {
-        set_default_communications_device(id)?;
+    let default_id = default_device_id.filter(|id| !id.is_empty());
+    let comm_id = comm_device_id.filter(|id| !id.is_empty());
+    match (default_id, comm_id) {
+        (Some(def), Some(comm)) => {
+            set_default_playback_device(def)?;
+            set_default_communications_device(comm)?;
+        }
+        (Some(def), None) => {
+            set_all_playback_roles(def)?;
+        }
+        (None, Some(comm)) => {
+            set_default_communications_device(comm)?;
+        }
+        (None, None) => {}
     }
     Ok(())
 }

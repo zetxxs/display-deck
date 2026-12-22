@@ -1207,43 +1207,6 @@ pub fn apply_captured_config(cfg: &CapturedDisplayConfig) -> Result<(), String> 
     apply_profile(&temp)
 }
 
-pub fn apply_solo_primary() -> Result<(), String> {
-    let mut cfg = capture_current_config()?;
-    let p_idx = cfg
-        .monitors
-        .iter()
-        .position(|m| m.active && m.is_primary)
-        .or_else(|| cfg.monitors.iter().position(|m| m.active));
-    let Some(p_idx) = p_idx else {
-        return Err("No se encontró una pantalla principal activa".to_string());
-    };
-    for (i, m) in cfg.monitors.iter_mut().enumerate() {
-        m.active = i == p_idx;
-        m.is_primary = i == p_idx;
-    }
-    apply_monitor_edits(&cfg.paths, &cfg.modes, &cfg.adapters, &cfg.monitors)
-}
-
-pub fn apply_extend_all() -> Result<(), String> {
-    let mut cfg = capture_current_config()?;
-    let has_primary = cfg.monitors.iter().any(|x| x.is_primary);
-    let mut cursor_x = 0i32;
-    for (i, m) in cfg.monitors.iter_mut().enumerate() {
-        m.active = true;
-        if m.width == 0 {
-            m.width = 1920;
-            m.height = 1080;
-        }
-        if i == 0 && !has_primary {
-            m.is_primary = true;
-        }
-        m.x = cursor_x;
-        m.y = 0;
-        cursor_x += m.width as i32;
-    }
-    apply_monitor_edits(&cfg.paths, &cfg.modes, &cfg.adapters, &cfg.monitors)
-}
-
 pub fn apply_clone_all() -> Result<(), String> {
     unsafe {
         let flags = SDC_APPLY | SDC_TOPOLOGY_CLONE | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE;

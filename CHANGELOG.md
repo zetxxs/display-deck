@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.0] - 2026-12-22
+
+### Added
+- **Native Win32 GDI Tray Flyout**: Replaced the generic system tray context menu with an instant (< 2 ms), zero-flicker, zero-idle-overhead native Win32 popup featuring Windows 11 rounded corners/shadow, exact DisplayDeck theme and accent colors, profile switching, one-click per-profile hotkey editing, **Turn off monitors**, and an explicit **Quit** button.
+- **Compact Bottom Audio & Hotkey Cards**: Moved Audio and Keyboard Shortcut controls from the top header into centered bottom cards with an opt-in **Communications** toggle (disabling rather than hiding the secondary selector), a `?` help popover explaining dual-output apps (SteelSeries Sonar, VoiceMeeter, GoXLR), and automatic split-audio detection when saving or capturing profiles.
+
+### Changed
+- **UI Polish**: Unified button heights, padding, and centering across the top action bars and profile hotkey card.
+
 ## [0.3.3] - 2026-12-22
 
 ### Fixed

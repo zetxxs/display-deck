@@ -1,6 +1,6 @@
 [package]
 name = "display-deck"
-version = "0.3.3"
+version = "0.4.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Lightweight, modern Windows multi-monitor profile switcher with global hotkeys and system tray"
@@ -18,10 +18,12 @@ windows-core = "0.58"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Devices_Display",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Registry",
     "Win32_System_Console",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_System_Memory",
     "Win32_Security",
