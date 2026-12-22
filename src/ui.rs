@@ -446,10 +446,11 @@ impl DisplayDeckApp {
         match display::apply_profile(&profile) {
             Ok(()) => {
                 *self.last_applied_profile_id.lock().unwrap() = Some(id.to_string());
-                if let Some(ref dev_id) = profile.audio_device_id {
-                    if let Err(e) = audio::set_default_playback_device(dev_id) {
-                        self.show_toast(e, true);
-                    }
+                if let Err(e) = audio::apply_profile_audio(
+                    profile.audio_device_id.as_deref(),
+                    profile.audio_comm_device_id.as_deref(),
+                ) {
+                    self.show_toast(e, true);
                 }
                 self.has_unsaved_edits = false;
                 self.refresh_live();
@@ -534,6 +535,11 @@ impl DisplayDeckApp {
         }
         self.audio_devices_cache = audio::list_playback_devices();
         let default_audio = self.audio_devices_cache.iter().find(|d| d.is_default).cloned();
+        let comm_audio = self
+            .audio_devices_cache
+            .iter()
+            .find(|d| d.is_default_communications)
+            .cloned();
 
         match display::capture_current_config() {
             Ok(cfg) => {
@@ -557,6 +563,8 @@ impl DisplayDeckApp {
                     modes: cfg.modes.clone(),
                     audio_device_id: default_audio.as_ref().map(|d| d.id.clone()),
                     audio_device_name: default_audio.map(|d| d.name),
+                    audio_comm_device_id: comm_audio.as_ref().map(|d| d.id.clone()),
+                    audio_comm_device_name: comm_audio.map(|d| d.name),
                 };
                 if let Err(e) = profile::save_profile(&new_prof) {
                     self.show_toast(e, true);
@@ -613,6 +621,11 @@ impl DisplayDeckApp {
         let s = self.s();
         self.audio_devices_cache = audio::list_playback_devices();
         let default_audio = self.audio_devices_cache.iter().find(|d| d.is_default).cloned();
+        let comm_audio = self
+            .audio_devices_cache
+            .iter()
+            .find(|d| d.is_default_communications)
+            .cloned();
         let cfg = match display::capture_current_config() {
             Ok(c) => c,
             Err(e) => {
@@ -638,6 +651,8 @@ impl DisplayDeckApp {
                 p.modes = cfg.modes.clone();
                 p.audio_device_id = default_audio.as_ref().map(|d| d.id.clone());
                 p.audio_device_name = default_audio.map(|d| d.name);
+                p.audio_comm_device_id = comm_audio.as_ref().map(|d| d.id.clone());
+                p.audio_comm_device_name = comm_audio.map(|d| d.name);
                 updated_name = p.name.clone();
                 if let Err(e) = profile::save_profile(p) {
                     save_err = Some(e);
@@ -1586,10 +1601,20 @@ impl DisplayDeckApp {
                         p.hotkey.clone(),
                         p.audio_device_id.clone(),
                         p.audio_device_name.clone(),
+                        p.audio_comm_device_id.clone(),
+                        p.audio_comm_device_name.clone(),
                     )
                 })
             };
-            let Some((prof_name, prof_hotkey, prof_audio_id, prof_audio_name)) = profile_meta else {
+            let Some((
+                prof_name,
+                prof_hotkey,
+                prof_audio_id,
+                prof_audio_name,
+                prof_audio_comm_id,
+                prof_audio_comm_name,
+            )) = profile_meta
+            else {
                 self.selection = ViewSelection::LiveState;
                 self.load_working_from_selection();
                 return;
@@ -1661,7 +1686,7 @@ impl DisplayDeckApp {
             });
 
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let hk_label = prof_hotkey
                     .as_ref()
                     .map(|h| h.display_label())
@@ -1722,6 +1747,57 @@ impl DisplayDeckApp {
                                 None => {
                                     p.audio_device_id = None;
                                     p.audio_device_name = None;
+                                }
+                            }
+                            saved = Some(p.clone());
+                        }
+                    }
+                    if let Some(p) = saved {
+                        if let Err(e) = profile::save_profile(&p) {
+                            self.show_toast(e, true);
+                        } else {
+                            self.show_toast(s.audio_updated, false);
+                        }
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.label(RichText::new(s.audio_comm_label).size(12.5).color(pal.ink_secondary));
+                let comm_label = prof_audio_comm_name
+                    .as_deref()
+                    .unwrap_or(s.audio_no_change);
+                let comm_short: String = comm_label.chars().take(24).collect();
+                let mut new_comm_audio: Option<Option<(String, String)>> = None;
+                egui::ComboBox::from_id_salt(format!("audio_comm_combo_{id}"))
+                    .selected_text(comm_short)
+                    .width(190.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(prof_audio_comm_id.is_none(), s.audio_no_change)
+                            .clicked()
+                        {
+                            new_comm_audio = Some(None);
+                        }
+                        for dev in &self.audio_devices_cache {
+                            let sel = prof_audio_comm_id.as_deref() == Some(dev.id.as_str());
+                            if ui.selectable_label(sel, &dev.name).clicked() {
+                                new_comm_audio = Some(Some((dev.id.clone(), dev.name.clone())));
+                            }
+                        }
+                    });
+                if let Some(choice) = new_comm_audio {
+                    let mut saved = None;
+                    {
+                        let mut guard = self.shared_profiles.lock().unwrap();
+                        if let Some(p) = guard.iter_mut().find(|p| &p.id == id) {
+                            match choice {
+                                Some((dev_id, dev_name)) => {
+                                    p.audio_comm_device_id = Some(dev_id);
+                                    p.audio_comm_device_name = Some(dev_name);
+                                }
+                                None => {
+                                    p.audio_comm_device_id = None;
+                                    p.audio_comm_device_name = None;
                                 }
                             }
                             saved = Some(p.clone());
@@ -1830,7 +1906,7 @@ impl DisplayDeckApp {
             });
 
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(s.audio_label).size(12.5).color(pal.ink_secondary));
                 let current_audio = self
                     .audio_devices_cache
@@ -1842,7 +1918,7 @@ impl DisplayDeckApp {
                 let mut selected_dev_id: Option<String> = None;
                 egui::ComboBox::from_id_salt("live_audio_combo")
                     .selected_text(audio_short)
-                    .width(240.0)
+                    .width(220.0)
                     .show_ui(ui, |ui| {
                         for dev in &self.audio_devices_cache {
                             if ui.selectable_label(dev.is_default, &dev.name).clicked() && !dev.is_default
@@ -1853,6 +1929,40 @@ impl DisplayDeckApp {
                     });
                 if let Some(dev_id) = selected_dev_id {
                     match audio::set_default_playback_device(&dev_id) {
+                        Ok(()) => {
+                            self.audio_devices_cache = audio::list_playback_devices();
+                            self.show_toast(s.audio_updated, false);
+                        }
+                        Err(e) => self.show_toast(e, true),
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.label(RichText::new(s.audio_comm_label).size(12.5).color(pal.ink_secondary));
+                let current_comm_audio = self
+                    .audio_devices_cache
+                    .iter()
+                    .find(|d| d.is_default_communications)
+                    .map(|d| d.name.as_str())
+                    .unwrap_or(s.audio_no_change);
+                let comm_short: String = current_comm_audio.chars().take(32).collect();
+                let mut selected_comm_id: Option<String> = None;
+                egui::ComboBox::from_id_salt("live_audio_comm_combo")
+                    .selected_text(comm_short)
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for dev in &self.audio_devices_cache {
+                            if ui
+                                .selectable_label(dev.is_default_communications, &dev.name)
+                                .clicked()
+                                && !dev.is_default_communications
+                            {
+                                selected_comm_id = Some(dev.id.clone());
+                            }
+                        }
+                    });
+                if let Some(dev_id) = selected_comm_id {
+                    match audio::set_default_communications_device(&dev_id) {
                         Ok(()) => {
                             self.audio_devices_cache = audio::list_playback_devices();
                             self.show_toast(s.audio_updated, false);

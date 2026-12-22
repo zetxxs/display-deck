@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.2] - 2026-12-22
+
+### Added
+- **Separate Default & Communications Audio Endpoints**: Added independent **Communications** audio device selection in both the profile bar and **Current State** view, plus automatic capture of both `eConsole` (default playback) and `eCommunications` (default communications) endpoints when saving or updating profiles.
+
+### Fixed
+- **SteelSeries Sonar & Dual-Channel Audio Switching**: Switching profiles or default audio no longer overwrites the Windows Default Communications device (`eCommunications`), preserving split setups such as `SteelSeries Sonar - Gaming` + `SteelSeries Sonar - Chat`.
+
 ## [0.3.1] - 2026-12-22
 
 ### Added

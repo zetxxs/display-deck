@@ -1201,6 +1201,8 @@ pub fn apply_captured_config(cfg: &CapturedDisplayConfig) -> Result<(), String> 
         modes: cfg.modes.clone(),
         audio_device_id: None,
         audio_device_name: None,
+        audio_comm_device_id: None,
+        audio_comm_device_name: None,
     };
     apply_profile(&temp)
 }

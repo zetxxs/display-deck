@@ -19,6 +19,7 @@ pub struct AudioDevice {
     pub id: String,
     pub name: String,
     pub is_default: bool,
+    pub is_default_communications: bool,
 }
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
@@ -51,6 +52,16 @@ pub fn list_playback_devices() -> Vec<AudioDevice> {
 
         let default_id = enumerator
             .GetDefaultAudioEndpoint(eRender, eConsole)
+            .ok()
+            .and_then(|d| d.GetId().ok())
+            .and_then(|pw| {
+                let s = pw.to_string().ok();
+                CoTaskMemFree(Some(pw.as_ptr() as *const _));
+                s
+            });
+
+        let default_comm_id = enumerator
+            .GetDefaultAudioEndpoint(eRender, eCommunications)
             .ok()
             .and_then(|d| d.GetId().ok())
             .and_then(|pw| {
@@ -92,17 +103,19 @@ pub fn list_playback_devices() -> Vec<AudioDevice> {
                 .unwrap_or_else(|| "Dispositivo de audio".to_string());
 
             let is_default = default_id.as_deref() == Some(id.as_str());
+            let is_default_communications = default_comm_id.as_deref() == Some(id.as_str());
             devices.push(AudioDevice {
                 id,
                 name,
                 is_default,
+                is_default_communications,
             });
         }
     }
     devices
 }
 
-pub fn set_default_playback_device(device_id: &str) -> Result<(), String> {
+fn set_endpoint_roles(device_id: &str, roles: &[ERole]) -> Result<(), String> {
     if device_id.is_empty() {
         return Ok(());
     }
@@ -116,7 +129,7 @@ pub fn set_default_playback_device(device_id: &str) -> Result<(), String> {
         let policy: IPolicyConfig = CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)
             .map_err(|e| format!("No se pudo inicializar IPolicyConfig: {e}"))?;
 
-        for role in [eConsole, eMultimedia, eCommunications] {
+        for &role in roles {
             let hr = policy.set_default_endpoint(PCWSTR(wide_id.as_ptr()), role);
             if hr.is_err() {
                 return Err(format!("No se pudo cambiar la salida de audio (HRESULT 0x{:08X})", hr.0));
@@ -124,4 +137,53 @@ pub fn set_default_playback_device(device_id: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub fn set_default_playback_device(device_id: &str) -> Result<(), String> {
+    set_endpoint_roles(device_id, &[eConsole, eMultimedia])
+}
+
+pub fn set_default_communications_device(device_id: &str) -> Result<(), String> {
+    set_endpoint_roles(device_id, &[eCommunications])
+}
+
+pub fn apply_profile_audio(
+    default_device_id: Option<&str>,
+    comm_device_id: Option<&str>,
+) -> Result<(), String> {
+    if let Some(id) = default_device_id.filter(|id| !id.is_empty()) {
+        set_default_playback_device(id)?;
+    }
+    if let Some(id) = comm_device_id.filter(|id| !id.is_empty()) {
+        set_default_communications_device(id)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_profile_audio_none_is_noop() {
+        assert!(apply_profile_audio(None, None).is_ok());
+        assert!(apply_profile_audio(Some(""), Some("")).is_ok());
+    }
+
+    #[test]
+    fn list_playback_devices_runs_cleanly() {
+        let devices = list_playback_devices();
+        let default_count = devices.iter().filter(|d| d.is_default).count();
+        let comm_count = devices.iter().filter(|d| d.is_default_communications).count();
+        assert!(default_count <= 1);
+        assert!(comm_count <= 1);
+        for d in &devices {
+            if d.is_default || d.is_default_communications {
+                println!(
+                    "Detected audio endpoint: name='{}', default={}, comm={}",
+                    d.name, d.is_default, d.is_default_communications
+                );
+            }
+        }
+    }
 }

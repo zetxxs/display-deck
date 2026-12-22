@@ -295,6 +295,10 @@ pub struct DisplayProfile {
     pub audio_device_id: Option<String>,
     #[serde(default)]
     pub audio_device_name: Option<String>,
+    #[serde(default)]
+    pub audio_comm_device_id: Option<String>,
+    #[serde(default)]
+    pub audio_comm_device_name: Option<String>,
 }
 
 impl DisplayProfile {
@@ -439,6 +443,8 @@ pub fn duplicate_profile(source: &DisplayProfile) -> DisplayProfile {
         modes: source.modes.clone(),
         audio_device_id: source.audio_device_id.clone(),
         audio_device_name: source.audio_device_name.clone(),
+        audio_comm_device_id: source.audio_comm_device_id.clone(),
+        audio_comm_device_name: source.audio_comm_device_name.clone(),
     }
 }
 
@@ -527,6 +533,8 @@ mod tests {
             modes: vec![],
             audio_device_id: None,
             audio_device_name: None,
+            audio_comm_device_id: None,
+            audio_comm_device_name: None,
         };
 
         let temp_dir = std::env::temp_dir().join(format!("display_deck_test_{}", now_unix()));
@@ -551,11 +559,65 @@ mod tests {
             modes: vec![],
             audio_device_id: Some("dev-1".to_string()),
             audio_device_name: Some("HDMI TV".to_string()),
+            audio_comm_device_id: None,
+            audio_comm_device_name: None,
         };
         let path = std::env::temp_dir().join(format!("display_deck_exp_{}.json", now_unix()));
         export_profiles_to_file(std::slice::from_ref(&profile), &path).expect("export ok");
         let imported = import_profiles_from_file(&path).expect("import ok");
         let _ = fs::remove_file(&path);
         assert_eq!(imported, vec![profile]);
+    }
+
+    #[test]
+    fn legacy_profile_without_comm_audio_deserializes_cleanly() {
+        let legacy_json = r#"{
+            "id": "legacy-1",
+            "name": "Legacy",
+            "hotkey": null,
+            "created_at_unix": 1700000000,
+            "monitors": [],
+            "adapters": [],
+            "paths": [],
+            "modes": [],
+            "audio_device_id": "dev-gaming",
+            "audio_device_name": "SteelSeries Sonar - Gaming"
+        }"#;
+        let parsed: DisplayProfile = serde_json::from_str(legacy_json).expect("legacy json should parse");
+        assert_eq!(parsed.audio_device_id.as_deref(), Some("dev-gaming"));
+        assert_eq!(parsed.audio_device_name.as_deref(), Some("SteelSeries Sonar - Gaming"));
+        assert_eq!(parsed.audio_comm_device_id, None);
+        assert_eq!(parsed.audio_comm_device_name, None);
+    }
+
+    #[test]
+    fn dual_audio_profile_roundtrip_and_duplicate() {
+        let profile = DisplayProfile {
+            id: "sonar-1".to_string(),
+            name: "Gaming Sonar".to_string(),
+            hotkey: None,
+            created_at_unix: 1700000002,
+            monitors: vec![],
+            adapters: vec![],
+            paths: vec![],
+            modes: vec![],
+            audio_device_id: Some("dev-gaming".to_string()),
+            audio_device_name: Some("SteelSeries Sonar - Gaming".to_string()),
+            audio_comm_device_id: Some("dev-chat".to_string()),
+            audio_comm_device_name: Some("SteelSeries Sonar - Chat".to_string()),
+        };
+
+        let copy = duplicate_profile(&profile);
+        assert_eq!(copy.audio_device_id, profile.audio_device_id);
+        assert_eq!(copy.audio_device_name, profile.audio_device_name);
+        assert_eq!(copy.audio_comm_device_id, profile.audio_comm_device_id);
+        assert_eq!(copy.audio_comm_device_name, profile.audio_comm_device_name);
+
+        let temp_dir = std::env::temp_dir().join(format!("display_deck_sonar_{}", now_unix()));
+        save_profile_to_dir(&profile, &temp_dir).expect("save should succeed");
+        let loaded = load_profiles_from_dir(&temp_dir).expect("load should succeed");
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert_eq!(loaded, vec![profile]);
     }
 }

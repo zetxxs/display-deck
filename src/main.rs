@@ -170,9 +170,10 @@ fn handle_cli_if_present() -> Option<i32> {
                         if let Some(p) = found {
                             match display::apply_profile(p) {
                                 Ok(()) => {
-                                    if let Some(ref dev_id) = p.audio_device_id {
-                                        let _ = audio::set_default_playback_device(dev_id);
-                                    }
+                                    let _ = audio::apply_profile_audio(
+                                        p.audio_device_id.as_deref(),
+                                        p.audio_comm_device_id.as_deref(),
+                                    );
                                     println!("Perfil '{}' aplicado.", p.name);
                                     return Some(0);
                                 }
@@ -200,9 +201,12 @@ fn handle_cli_if_present() -> Option<i32> {
                 };
                 match display::capture_current_config() {
                     Ok(cfg) => {
-                        let default_audio = audio::list_playback_devices()
-                            .into_iter()
-                            .find(|d| d.is_default);
+                        let audio_devices = audio::list_playback_devices();
+                        let default_audio = audio_devices.iter().find(|d| d.is_default).cloned();
+                        let comm_audio = audio_devices
+                            .iter()
+                            .find(|d| d.is_default_communications)
+                            .cloned();
                         let prof = DisplayProfile {
                             id: profile::generate_profile_id(name),
                             name: name.clone(),
@@ -214,6 +218,8 @@ fn handle_cli_if_present() -> Option<i32> {
                             modes: cfg.modes,
                             audio_device_id: default_audio.as_ref().map(|d| d.id.clone()),
                             audio_device_name: default_audio.map(|d| d.name),
+                            audio_comm_device_id: comm_audio.as_ref().map(|d| d.id.clone()),
+                            audio_comm_device_name: comm_audio.map(|d| d.name),
                         };
                         match profile::save_profile(&prof) {
                             Ok(()) => {
@@ -366,10 +372,11 @@ fn main() -> eframe::Result<()> {
                             match display::apply_profile(&p) {
                                 Ok(()) => {
                                     logger::info(&format!("Background applied profile '{}'", p.name));
-                                    if let Some(ref dev_id) = p.audio_device_id {
-                                        if let Err(e) = audio::set_default_playback_device(dev_id) {
-                                            logger::error(&format!("Audio switch failed: {e}"));
-                                        }
+                                    if let Err(e) = audio::apply_profile_audio(
+                                        p.audio_device_id.as_deref(),
+                                        p.audio_comm_device_id.as_deref(),
+                                    ) {
+                                        logger::error(&format!("Audio switch failed: {e}"));
                                     }
                                 }
                                 Err(e) => {
