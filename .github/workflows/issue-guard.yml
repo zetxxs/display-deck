@@ -2,7 +2,9 @@ name: Issue Guard
 
 on:
   issues:
-    types: [opened]
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
 
 permissions:
   issues: write
@@ -14,37 +16,167 @@ jobs:
       - uses: actions/github-script@v7
         with:
           script: |
-            const issue = context.payload.issue;
-            const body = (issue.body || '').trim();
-            const linkMatches = body.match(/https?:\/\/\S+/gi) || [];
-            const isTooShort = body.length < 25;
-            const tooManyLinks = linkMatches.length > 5;
+            const MAX_BYTES = 307200; // 300 KB (logs rotate at 256 KB)
+            const LOG_LINE_RE = /^\[\d{9,11}\] \[(INFO|ERROR)\] /;
+            const DANGEROUS_EXT_RE = /\.(zip|rar|7z|tar|gz|tgz|bz2|xz|exe|msi|bat|cmd|ps1|vbs|vbe|js|jse|wsf|scr|dll|sys|iso|img|lnk|doc|docx|docm|xls|xlsx|xlsm|pptm|pdf|apk|jar|hta|reg)(?:[?#][^\s)]*)?$/i;
 
-            if (isTooShort || tooManyLinks) {
-              await github.rest.issues.addLabels({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                labels: ['invalid']
-              });
+            const isComment = context.eventName === 'issue_comment';
+            const issue = context.payload.issue;
+            const target = isComment ? context.payload.comment : issue;
+            const body = target.body || '';
+            const trimmed = body.trim();
+
+            const extractFileUrls = (text) => {
+              const found = new Set();
+              const ghFiles = text.match(/https:\/\/github\.com\/user-attachments\/files\/[^\s)>\]"']+/gi) || [];
+              for (const u of ghFiles) found.add(u);
+              const allUrls = text.match(/https?:\/\/[^\s)>\]"']+/gi) || [];
+              for (const u of allUrls) {
+                if (DANGEROUS_EXT_RE.test(u)) found.add(u);
+              }
+              return [...found];
+            };
+
+            const hasBinaryMagic = (buf) => {
+              if (buf.includes(0)) return true; // NUL byte
+              if (buf.length >= 2 && buf[0] === 0x4d && buf[1] === 0x5a) return true; // MZ (PE/EXE)
+              if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) return true; // PK (ZIP/Office/JAR)
+              if (buf.length >= 4 && buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46) return true; // %PDF
+              if (buf.length >= 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true; // ELF
+              if (buf.length >= 4 && buf[0] === 0x52 && buf[1] === 0x61 && buf[2] === 0x72 && buf[3] === 0x21) return true; // Rar!
+              if (buf.length >= 6 && buf[0] === 0x37 && buf[1] === 0x7a && buf[2] === 0xbc && buf[3] === 0xaf && buf[4] === 0x27 && buf[5] === 0x1c) return true; // 7z
+              return false;
+            };
+
+            const verifyLogUrl = async (url) => {
+              if (DANGEROUS_EXT_RE.test(url)) {
+                return { ok: false, reason: 'disallowed file extension' };
+              }
+              if (!/\.(log|txt)(?:[?#][^\s)]*)?$/i.test(url)) {
+                return { ok: false, reason: 'only .log or .txt plain-text attachments are allowed' };
+              }
+              const res = await fetch(url, { redirect: 'follow' });
+              if (!res.ok) {
+                return { ok: false, reason: `failed to download attachment (HTTP ${res.status})` };
+              }
+              const lenHeader = Number(res.headers.get('content-length') || '0');
+              if (lenHeader > MAX_BYTES) {
+                return { ok: false, reason: 'attachment exceeds 300 KB limit' };
+              }
+              const buf = Buffer.from(await res.arrayBuffer());
+              if (buf.length === 0 || buf.length > MAX_BYTES) {
+                return { ok: false, reason: 'attachment is empty or exceeds 300 KB' };
+              }
+              if (hasBinaryMagic(buf)) {
+                return { ok: false, reason: 'binary or archive content detected' };
+              }
+              const text = buf.toString('utf8');
+              const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+              if (lines.length === 0) {
+                return { ok: false, reason: 'log file has no lines' };
+              }
+              const matching = lines.filter((l) => LOG_LINE_RE.test(l)).length;
+              if (matching / lines.length < 0.6) {
+                return { ok: false, reason: 'content does not match DisplayDeck log format (`[timestamp] [INFO|ERROR] ...`)' };
+              }
+              return { ok: true };
+            };
+
+            const fileUrls = extractFileUrls(body);
+            const badUrls = [];
+            const reasons = [];
+
+            for (const url of fileUrls) {
+              try {
+                const check = await verifyLogUrl(url);
+                if (!check.ok) {
+                  badUrls.push(url);
+                  reasons.push(check.reason);
+                }
+              } catch (err) {
+                badUrls.push(url);
+                reasons.push(`verification error (${err.message})`);
+              }
+            }
+
+            if (badUrls.length > 0) {
+              let scrubbed = body;
+              for (const url of badUrls) {
+                scrubbed = scrubbed.split(url).join('[removed unverified attachment]');
+              }
+              if (isComment) {
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: target.id,
+                  body: scrubbed
+                });
+              } else {
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  body: scrubbed,
+                  state: 'closed',
+                  state_reason: 'not_planned'
+                });
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  labels: ['invalid']
+                });
+              }
               await github.rest.issues.createComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: issue.number,
-                body: 'This issue was automatically closed because it appears incomplete or contains excessive external links. Please use one of the official issue forms with full technical details.'
+                body: `⚠️ **Security Notice:** Unverified file attachment(s) were automatically removed (${[...new Set(reasons)].join('; ')}). Only genuine plain-text \`display-deck.log\` files are accepted — please paste the log text directly or attach the unmodified \`display-deck.log\`.`
               });
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                state: 'closed',
-                state_reason: 'not_planned'
-              });
-            } else {
+              return;
+            }
+
+            if (!isComment && fileUrls.length > 0) {
               await github.rest.issues.addLabels({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: issue.number,
-                labels: ['triage']
+                labels: ['verified-log']
               });
+            }
+
+            if (!isComment && context.payload.action === 'opened') {
+              const allLinks = trimmed.match(/https?:\/\/\S+/gi) || [];
+              const nonAssetLinks = allLinks.filter((u) => !u.includes('github.com/user-attachments/'));
+              const isTooShort = trimmed.length < 25;
+              const tooManyLinks = nonAssetLinks.length > 5;
+
+              if (isTooShort || tooManyLinks) {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  labels: ['invalid']
+                });
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  body: 'This issue was automatically closed because it appears incomplete or contains excessive external links. Please use one of the official issue forms with full technical details.'
+                });
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  state: 'closed',
+                  state_reason: 'not_planned'
+                });
+              } else {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  labels: ['triage']
+                });
+              }
             }

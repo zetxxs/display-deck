@@ -11,7 +11,7 @@ body:
     id: app_version
     attributes:
       label: DisplayDeck Version
-      placeholder: "e.g. v0.3.1"
+      placeholder: "e.g. v0.4.0"
     validations:
       required: true
   - type: dropdown
@@ -53,7 +53,8 @@ body:
     attributes:
       label: Diagnostic Log (display-deck.log)
       description: |
-        Open **Settings → General → Open log** (or go to `%APPDATA%\DisplayDeck\display-deck.log`) and drag-and-drop the file here or paste its contents.
+        Open **Settings → General → Open log** (or go to `%APPDATA%\DisplayDeck\display-deck.log`) and paste its contents here, or attach **only** the original `display-deck.log` file.
+        ⚠️ For security, only verified plain-text `display-deck.log` files are accepted — archives (`.zip`, `.rar`, `.7z`), executables, or unverified files are automatically removed and the issue will be closed.
       placeholder: "Attach display-deck.log or paste relevant lines here..."
     validations:
       required: false
