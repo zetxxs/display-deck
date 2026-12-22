@@ -8,6 +8,7 @@ mod display;
 mod hotkeys;
 mod i18n;
 mod icons;
+mod logger;
 mod profile;
 mod tray;
 mod ui;
@@ -267,9 +268,16 @@ fn main() -> eframe::Result<()> {
 
     let mut settings = profile::load_settings();
     settings.start_with_windows = autostart::is_enabled();
+    logger::init();
     let shared_settings = Arc::new(Mutex::new(settings.clone()));
 
     let profiles = profile::load_all_profiles().unwrap_or_default();
+    logger::info(&format!(
+        "Loaded {} profile(s), language={}, start_minimized={}",
+        profiles.len(),
+        settings.language,
+        start_minimized
+    ));
     let shared_profiles = Arc::new(Mutex::new(profiles.clone()));
     let last_applied_profile_id = Arc::new(Mutex::new(None::<String>));
     let window_visible = Arc::new(AtomicBool::new(!start_minimized));
@@ -355,9 +363,17 @@ fn main() -> eframe::Result<()> {
                             guard.iter().find(|p| p.id == pid).cloned()
                         };
                         if let Some(p) = prof {
-                            if display::apply_profile(&p).is_ok() {
-                                if let Some(ref dev_id) = p.audio_device_id {
-                                    let _ = audio::set_default_playback_device(dev_id);
+                            match display::apply_profile(&p) {
+                                Ok(()) => {
+                                    logger::info(&format!("Background applied profile '{}'", p.name));
+                                    if let Some(ref dev_id) = p.audio_device_id {
+                                        if let Err(e) = audio::set_default_playback_device(dev_id) {
+                                            logger::error(&format!("Audio switch failed: {e}"));
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    logger::error(&format!("Background apply '{}' failed: {e}", p.name));
                                 }
                             }
                         }

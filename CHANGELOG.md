@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1] - 2026-12-22
+
+### Added
+- **Automatic Diagnostic Logging**: Added lightweight, zero-idle-overhead logging to `%APPDATA%\DisplayDeck\display-deck.log` (with automatic 256 KB rotation and panic capture) plus an **Open log** button in **Settings → General** and a log attachment field in the GitHub Bug Report template.
+
+### Fixed
+- **Windows CCD Topology Switch (`ERROR_INVALID_PARAMETER` / 87)**: Rewrote `apply_monitor_edits` into a clean 2-step flow (Step 1: topology switch with `modeInfoIdx = INVALID` and `modes = None` when active monitors change; Step 2: update active `SOURCE` modes while preserving valid `TARGET` modes). Fixes switching to single-TV/newly-enabled monitor profiles such as *Solo TV*.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

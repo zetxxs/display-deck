@@ -19,15 +19,16 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_MODE_INFO_TYPE_DESKTOP_IMAGE, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
     DISPLAYCONFIG_MODE_INFO_TYPE_TARGET, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_PATH_SOURCE_INFO,
     DISPLAYCONFIG_PATH_SOURCE_INFO_0, DISPLAYCONFIG_PATH_TARGET_INFO,
-    DISPLAYCONFIG_PATH_TARGET_INFO_0, DISPLAYCONFIG_PIXELFORMAT,
-    DISPLAYCONFIG_PIXELFORMAT_32BPP, DISPLAYCONFIG_RATIONAL, DISPLAYCONFIG_ROTATION,
-    DISPLAYCONFIG_ROTATION_IDENTITY, DISPLAYCONFIG_ROTATION_ROTATE180,
+    DISPLAYCONFIG_PATH_TARGET_INFO_0, DISPLAYCONFIG_PIXELFORMAT, DISPLAYCONFIG_RATIONAL,
+    DISPLAYCONFIG_ROTATION, DISPLAYCONFIG_ROTATION_IDENTITY, DISPLAYCONFIG_ROTATION_ROTATE180,
     DISPLAYCONFIG_ROTATION_ROTATE270, DISPLAYCONFIG_ROTATION_ROTATE90, DISPLAYCONFIG_SCALING,
-    DISPLAYCONFIG_SCANLINE_ORDERING, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_SOURCE_MODE,
-    DISPLAYCONFIG_TARGET_DEVICE_NAME, DISPLAYCONFIG_TARGET_MODE,
+    DISPLAYCONFIG_SCALING_PREFERRED, DISPLAYCONFIG_SCANLINE_ORDERING,
+    DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+    DISPLAYCONFIG_SOURCE_MODE, DISPLAYCONFIG_TARGET_DEVICE_NAME, DISPLAYCONFIG_TARGET_MODE,
     DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY, DISPLAYCONFIG_VIDEO_SIGNAL_INFO, QDC_ALL_PATHS,
-    SDC_ALLOW_CHANGES, SDC_APPLY, SDC_NO_OPTIMIZATION, SDC_SAVE_TO_DATABASE,
-    SDC_TOPOLOGY_CLONE, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+    QDC_ONLY_ACTIVE_PATHS, QUERY_DISPLAY_CONFIG_FLAGS, SDC_ALLOW_CHANGES, SDC_APPLY,
+    SDC_NO_OPTIMIZATION, SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_CLONE,
+    SDC_USE_SUPPLIED_DISPLAY_CONFIG,
 };
 use windows::Win32::Foundation::{
     ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND, LPARAM, LRESULT, LUID, POINTL, RECT, RECTL,
@@ -164,11 +165,21 @@ fn wide_buf_to_string(buf: &[u16]) -> String {
 }
 
 fn query_raw_ccd() -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>), String> {
+    query_ccd_with_flags(QDC_ALL_PATHS)
+}
+
+fn query_active_ccd() -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>), String> {
+    query_ccd_with_flags(QDC_ONLY_ACTIVE_PATHS)
+}
+
+fn query_ccd_with_flags(
+    flags: QUERY_DISPLAY_CONFIG_FLAGS,
+) -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>), String> {
     unsafe {
         for _ in 0..5 {
             let mut num_paths = 0u32;
             let mut num_modes = 0u32;
-            let err = GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &mut num_paths, &mut num_modes);
+            let err = GetDisplayConfigBufferSizes(flags, &mut num_paths, &mut num_modes);
             if err != ERROR_SUCCESS {
                 return Err(format!(
                     "GetDisplayConfigBufferSizes falló (código {})",
@@ -180,7 +191,7 @@ fn query_raw_ccd() -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MO
             let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); num_modes as usize];
 
             let q_err = QueryDisplayConfig(
-                QDC_ALL_PATHS,
+                flags,
                 &mut num_paths,
                 paths.as_mut_ptr(),
                 &mut num_modes,
@@ -573,7 +584,7 @@ pub fn snap_monitor_position(
 
 pub fn apply_monitor_edits(
     base_paths: &[PathInfoData],
-    base_modes: &[ModeInfoData],
+    _base_modes: &[ModeInfoData],
     base_adapters: &[AdapterMapping],
     edited_monitors: &[MonitorSummary],
 ) -> Result<(), String> {
@@ -594,86 +605,50 @@ pub fn apply_monitor_edits(
         .map(|a| (a.adapter_device_path.as_str(), from_luid_data(&a.luid)))
         .collect();
 
-    let mut remap: HashMap<(u32, i32), LUID> = HashMap::new();
-    let mut saved_luid_to_path: HashMap<(u32, i32), String> = HashMap::new();
-    for saved in base_adapters {
-        saved_luid_to_path.insert(
-            (saved.luid.low_part, saved.luid.high_part),
-            saved.adapter_device_path.clone(),
-        );
-        if let Some(&live_luid) = live_by_path.get(saved.adapter_device_path.as_str()) {
-            remap.insert((saved.luid.low_part, saved.luid.high_part), live_luid);
-        }
-    }
-
-    let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = base_paths
+    let desired_active_keys: HashSet<(String, u32)> = normalized
         .iter()
-        .map(|p| deserialize_path(p, &remap))
+        .filter(|m| m.active)
+        .map(|m| (m.adapter_path.clone(), m.target_id))
         .collect();
-    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = base_modes
+    let live_active_keys: HashSet<(String, u32)> = current
+        .monitors
         .iter()
-        .map(|m| deserialize_mode(m, &remap))
+        .filter(|m| m.active)
+        .map(|m| (m.adapter_path.clone(), m.target_id))
         .collect();
 
     let mut monitor_by_key: HashMap<(String, u32), &MonitorSummary> = HashMap::new();
     for m in &normalized {
-        monitor_by_key.insert((m.adapter_path.clone(), m.target_id), m);
-    }
-
-    let mut active_sources_per_adapter: HashMap<(u32, i32), HashSet<u32>> = HashMap::new();
-    let mut active_targets_done: HashSet<(String, u32)> = HashSet::new();
-
-    for (idx, path) in paths.iter_mut().enumerate() {
-        let orig_luid = (
-            base_paths[idx].target_info.adapter_id.low_part,
-            base_paths[idx].target_info.adapter_id.high_part,
-        );
-        let adapter_path = saved_luid_to_path
-            .get(&orig_luid)
-            .cloned()
-            .unwrap_or_default();
-        let target_key = (adapter_path, path.targetInfo.id);
-
-        match monitor_by_key.get(&target_key) {
-            None => {
-                // Target not present in profile/edits (e.g. newly plugged monitor): disable it
-                path.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
-                path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            }
-            Some(mon) if !mon.active => {
-                path.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
-                path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            }
-            Some(mon) => {
-                if (path.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0 {
-                    if !active_targets_done.contains(&target_key) {
-                        active_targets_done.insert(target_key);
-                        active_sources_per_adapter
-                            .entry(luid_key(path.sourceInfo.adapterId))
-                            .or_default()
-                            .insert(path.sourceInfo.id);
-
-                        apply_mon_settings_to_path(path, &mut modes, mon);
-                    } else {
-                        path.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
-                        path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                        path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                    }
-                }
-            }
+        if m.active {
+            monitor_by_key.insert((m.adapter_path.clone(), m.target_id), m);
         }
     }
 
-    for mon in normalized.iter().filter(|m| m.active) {
-        let key = (mon.adapter_path.clone(), mon.target_id);
-        if active_targets_done.contains(&key) {
-            continue;
+    // Step 1: Topology switch when the set of active monitors changed
+    if desired_active_keys != live_active_keys {
+        let mut remap: HashMap<(u32, i32), LUID> = HashMap::new();
+        let mut saved_luid_to_path: HashMap<(u32, i32), String> = HashMap::new();
+        for saved in base_adapters {
+            saved_luid_to_path.insert(
+                (saved.luid.low_part, saved.luid.high_part),
+                saved.adapter_device_path.clone(),
+            );
+            if let Some(&live_luid) = live_by_path.get(saved.adapter_device_path.as_str()) {
+                remap.insert((saved.luid.low_part, saved.luid.high_part), live_luid);
+            }
         }
 
-        for (idx, path) in paths.iter_mut().enumerate() {
-            if !path.targetInfo.targetAvailable.as_bool() {
+        let paths: Vec<DISPLAYCONFIG_PATH_INFO> = base_paths
+            .iter()
+            .map(|p| deserialize_path(p, &remap))
+            .collect();
+
+        let mut active_sources_per_adapter: HashMap<(u32, i32), HashSet<u32>> = HashMap::new();
+        let mut active_targets_done: HashSet<(String, u32)> = HashSet::new();
+        let mut topo_paths: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
+
+        for (idx, orig_path) in paths.iter().enumerate() {
+            if (orig_path.flags & DISPLAYCONFIG_PATH_ACTIVE) == 0 {
                 continue;
             }
             let orig_luid = (
@@ -684,35 +659,146 @@ pub fn apply_monitor_edits(
                 .get(&orig_luid)
                 .cloned()
                 .unwrap_or_default();
-            if adapter_path != mon.adapter_path || path.targetInfo.id != mon.target_id {
+            let target_key = (adapter_path, orig_path.targetInfo.id);
+
+            let Some(mon) = monitor_by_key.get(&target_key) else {
                 continue;
-            }
-            let used_sources = active_sources_per_adapter
-                .entry(luid_key(path.sourceInfo.adapterId))
-                .or_default();
-            if used_sources.contains(&path.sourceInfo.id) {
+            };
+            if active_targets_done.contains(&target_key) {
                 continue;
             }
 
-            used_sources.insert(path.sourceInfo.id);
-            active_targets_done.insert(key);
-            path.flags |= DISPLAYCONFIG_PATH_ACTIVE;
-            apply_mon_settings_to_path(path, &mut modes, mon);
-            break;
+            active_targets_done.insert(target_key);
+            active_sources_per_adapter
+                .entry(luid_key(orig_path.sourceInfo.adapterId))
+                .or_default()
+                .insert(orig_path.sourceInfo.id);
+
+            let mut path = *orig_path;
+            prepare_topology_path(&mut path, mon);
+            topo_paths.push(path);
+        }
+
+        for mon in normalized.iter().filter(|m| m.active) {
+            let key = (mon.adapter_path.clone(), mon.target_id);
+            if active_targets_done.contains(&key) {
+                continue;
+            }
+            for (idx, orig_path) in paths.iter().enumerate() {
+                if !orig_path.targetInfo.targetAvailable.as_bool() {
+                    continue;
+                }
+                let orig_luid = (
+                    base_paths[idx].target_info.adapter_id.low_part,
+                    base_paths[idx].target_info.adapter_id.high_part,
+                );
+                let adapter_path = saved_luid_to_path
+                    .get(&orig_luid)
+                    .cloned()
+                    .unwrap_or_default();
+                if adapter_path != mon.adapter_path || orig_path.targetInfo.id != mon.target_id {
+                    continue;
+                }
+                let used_sources = active_sources_per_adapter
+                    .entry(luid_key(orig_path.sourceInfo.adapterId))
+                    .or_default();
+                if used_sources.contains(&orig_path.sourceInfo.id) {
+                    continue;
+                }
+
+                used_sources.insert(orig_path.sourceInfo.id);
+                active_targets_done.insert(key);
+                let mut path = *orig_path;
+                prepare_topology_path(&mut path, mon);
+                topo_paths.push(path);
+                break;
+            }
+        }
+
+        if topo_paths.is_empty() {
+            return Err("Debe quedar al menos un monitor activo".to_string());
+        }
+
+        apply_topology_paths(&mut topo_paths)?;
+    }
+
+    // Step 2: Update exact geometry, resolution, rotation, and refresh rate on active paths
+    let (mut active_paths, mut active_modes) = query_active_ccd()?;
+    let mut adapter_path_by_luid: HashMap<(u32, i32), String> = HashMap::new();
+    for path in &active_paths {
+        let k = luid_key(path.targetInfo.adapterId);
+        if let std::collections::hash_map::Entry::Vacant(e) = adapter_path_by_luid.entry(k) {
+            if let Some(p) = get_adapter_device_path(path.targetInfo.adapterId) {
+                e.insert(p);
+            }
         }
     }
 
-    if !paths.iter().any(|p| (p.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0) {
-        return Err("Debe quedar al menos un monitor activo".to_string());
+    let mut needs_apply = false;
+    for path in active_paths.iter_mut() {
+        let Some(adapter_path) = adapter_path_by_luid.get(&luid_key(path.targetInfo.adapterId))
+        else {
+            continue;
+        };
+        let key = (adapter_path.clone(), path.targetInfo.id);
+        let Some(mon) = monitor_by_key.get(&key) else {
+            continue;
+        };
+
+        let w = mon.width.max(640);
+        let h = mon.height.max(480);
+        let src_idx = unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize;
+        if let Some(mode) = active_modes.get_mut(src_idx) {
+            if mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                let sm = unsafe { &mut mode.Anonymous.sourceMode };
+                if sm.width != w
+                    || sm.height != h
+                    || sm.position.x != mon.x
+                    || sm.position.y != mon.y
+                {
+                    sm.width = w;
+                    sm.height = h;
+                    sm.position = POINTL { x: mon.x, y: mon.y };
+                    needs_apply = true;
+                }
+            }
+        }
+
+        let desired_rot = deg_to_rotation(mon.rotation_deg);
+        if path.targetInfo.rotation != desired_rot {
+            path.targetInfo.rotation = desired_rot;
+            needs_apply = true;
+        }
+
+        if mon.refresh_hz > 0.0 {
+            let orig_num = path.targetInfo.refreshRate.Numerator as f64;
+            let orig_den = path.targetInfo.refreshRate.Denominator as f64;
+            let orig_hz = if orig_den > 0.0 {
+                (orig_num / orig_den).round() as u32
+            } else {
+                0
+            };
+            let desired_hz = mon.refresh_hz.round() as u32;
+            if orig_hz != desired_hz {
+                path.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL {
+                    Numerator: desired_hz.saturating_mul(1000),
+                    Denominator: 1000,
+                };
+                path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                needs_apply = true;
+            }
+        }
     }
 
-    apply_raw_ccd(&mut paths, &mut modes)?;
+    if needs_apply {
+        apply_raw_ccd(&mut active_paths, &mut active_modes)?;
+    }
 
+    // Step 3: DPI scaling
     for m in normalized.iter().filter(|m| m.active && m.dpi_scale_percent > 0) {
         if let Some(&live_luid) = live_by_path.get(m.adapter_path.as_str()) {
-            if let Some(p) = paths.iter().find(|p| {
-                (p.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0
-                    && luid_key(p.targetInfo.adapterId) == luid_key(live_luid)
+            if let Some(p) = active_paths.iter().find(|p| {
+                luid_key(p.targetInfo.adapterId) == luid_key(live_luid)
                     && p.targetInfo.id == m.target_id
             }) {
                 set_source_dpi_percent(p.sourceInfo.adapterId, p.sourceInfo.id, m.dpi_scale_percent);
@@ -723,56 +809,41 @@ pub fn apply_monitor_edits(
     Ok(())
 }
 
-fn apply_mon_settings_to_path(
-    path: &mut DISPLAYCONFIG_PATH_INFO,
-    modes: &mut Vec<DISPLAYCONFIG_MODE_INFO>,
-    mon: &MonitorSummary,
-) {
-    let w = mon.width.max(640);
-    let h = mon.height.max(480);
-
-    let src_idx = unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize;
-    let updated_existing = if let Some(mode) = modes.get_mut(src_idx) {
-        if mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
-            mode.Anonymous.sourceMode.width = w;
-            mode.Anonymous.sourceMode.height = h;
-            mode.Anonymous.sourceMode.position = POINTL { x: mon.x, y: mon.y };
-            true
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    if !updated_existing {
-        let new_idx = modes.len() as u32;
-        modes.push(DISPLAYCONFIG_MODE_INFO {
-            infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
-            id: path.sourceInfo.id,
-            adapterId: path.sourceInfo.adapterId,
-            Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
-                sourceMode: DISPLAYCONFIG_SOURCE_MODE {
-                    width: w,
-                    height: h,
-                    pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
-                    position: POINTL { x: mon.x, y: mon.y },
-                },
-            },
-        });
-        path.sourceInfo.Anonymous.modeInfoIdx = new_idx;
-    }
-
-    path.targetInfo.rotation = deg_to_rotation(mon.rotation_deg);
-
-    if mon.refresh_hz > 0.0 {
-        let hz_int = mon.refresh_hz.round() as u32;
-        path.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL {
-            Numerator: hz_int.saturating_mul(1000),
-            Denominator: 1000,
-        };
-    }
+fn prepare_topology_path(path: &mut DISPLAYCONFIG_PATH_INFO, mon: &MonitorSummary) {
+    path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+    path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
     path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    path.targetInfo.rotation = deg_to_rotation(mon.rotation_deg);
+    path.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+    path.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL {
+        Numerator: 0,
+        Denominator: 0,
+    };
+    path.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+}
+
+fn apply_topology_paths(paths: &mut [DISPLAYCONFIG_PATH_INFO]) -> Result<(), String> {
+    unsafe {
+        let primary_flags =
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE;
+        let res = SetDisplayConfig(Some(paths), None, primary_flags);
+        if res == ERROR_SUCCESS.0 as i32 {
+            return Ok(());
+        }
+
+        let fallback_flags =
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_NO_OPTIMIZATION;
+        let res2 = SetDisplayConfig(Some(paths), None, fallback_flags);
+        if res2 == ERROR_SUCCESS.0 as i32 {
+            return Ok(());
+        }
+
+        let msg = format!(
+            "Windows rechazó el cambio de topología (código {res}, reintento {res2})"
+        );
+        crate::logger::error(&msg);
+        Err(msg)
+    }
 }
 
 fn apply_raw_ccd(
@@ -787,25 +858,41 @@ fn apply_raw_ccd(
             return Ok(());
         }
 
-        let fallback_flags =
-            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_NO_OPTIMIZATION;
-        let res2 = SetDisplayConfig(Some(paths), Some(modes), fallback_flags);
+        // Retry with unspecified refresh rate & preferred scaling so Windows negotiates valid target timing
+        for p in paths.iter_mut() {
+            p.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL {
+                Numerator: 0,
+                Denominator: 0,
+            };
+            p.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+            p.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+        }
+        let res2 = SetDisplayConfig(Some(paths), Some(modes), primary_flags);
         if res2 == ERROR_SUCCESS.0 as i32 {
             return Ok(());
         }
 
-        let res3 = SetDisplayConfig(
-            Some(paths),
-            Some(modes),
-            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
-        );
+        let fallback_flags =
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_NO_OPTIMIZATION;
+        let res3 = SetDisplayConfig(Some(paths), Some(modes), fallback_flags);
         if res3 == ERROR_SUCCESS.0 as i32 {
             return Ok(());
         }
 
-        Err(format!(
+        // Last resort: let Windows pick valid source/target modes for the active paths
+        for p in paths.iter_mut() {
+            p.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        }
+        let res4 = SetDisplayConfig(Some(paths), None, primary_flags);
+        if res4 == ERROR_SUCCESS.0 as i32 {
+            return Ok(());
+        }
+
+        let msg = format!(
             "Windows rechazó la configuración de pantallas (código {res}, reintento {res2})"
-        ))
+        );
+        crate::logger::error(&msg);
+        Err(msg)
     }
 }
 
@@ -1507,5 +1594,57 @@ mod tests {
         assert!(!merged[2].is_primary);
         assert_eq!(merged[2].friendly_name, "AndroidTV");
         assert_eq!(merged[2].index, 3);
+    }
+
+    #[test]
+    fn validate_ccd_solo_each_connected_monitor() {
+        use windows::Win32::Devices::Display::SDC_VALIDATE;
+
+        let cfg = capture_current_config().expect("capture should succeed");
+        let live_by_path: HashMap<&str, LUID> = cfg
+            .adapters
+            .iter()
+            .map(|a| (a.adapter_device_path.as_str(), from_luid_data(&a.luid)))
+            .collect();
+
+        for target_mon in &cfg.monitors {
+            let mut remap: HashMap<(u32, i32), LUID> = HashMap::new();
+            for a in &cfg.adapters {
+                if let Some(&l) = live_by_path.get(a.adapter_device_path.as_str()) {
+                    remap.insert((a.luid.low_part, a.luid.high_part), l);
+                }
+            }
+            let raw_paths: Vec<DISPLAYCONFIG_PATH_INFO> =
+                cfg.paths.iter().map(|p| deserialize_path(p, &remap)).collect();
+            let mut candidate = raw_paths
+                .iter()
+                .find(|p| {
+                    p.targetInfo.id == target_mon.target_id && p.targetInfo.targetAvailable.as_bool()
+                })
+                .copied()
+                .expect("connected target should have an available path");
+
+            let mut mon = target_mon.clone();
+            mon.active = true;
+            mon.is_primary = true;
+            mon.x = 0;
+            mon.y = 0;
+            prepare_topology_path(&mut candidate, &mon);
+
+            let res = unsafe {
+                SetDisplayConfig(
+                    Some(&[candidate]),
+                    None,
+                    SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+                )
+            };
+            assert_eq!(
+                res,
+                ERROR_SUCCESS.0 as i32,
+                "SDC_VALIDATE failed for monitor '{}' (target {}): code {res}",
+                target_mon.friendly_name,
+                target_mon.target_id
+            );
+        }
     }
 }

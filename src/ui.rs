@@ -349,8 +349,14 @@ impl DisplayDeckApp {
     }
 
     fn show_toast(&mut self, text: impl Into<String>, is_error: bool) {
+        let msg: String = text.into();
+        if is_error {
+            crate::logger::error(&msg);
+        } else {
+            crate::logger::info(&msg);
+        }
         self.toast = Some(ToastMessage {
-            text: text.into(),
+            text: msg,
             is_error,
             expires_at: Instant::now() + Duration::from_secs(4),
         });
@@ -2732,6 +2738,23 @@ impl DisplayDeckApp {
                                 let dir = profile::profiles_dir();
                                 let _ = std::fs::create_dir_all(&dir);
                                 let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                            }
+
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(s.open_log).size(12.5))
+                                        .fill(pal.bg_elevated)
+                                        .stroke(Stroke::new(1.0_f32, pal.hairline)),
+                                )
+                                .clicked()
+                            {
+                                let log_file = crate::logger::log_path();
+                                if !log_file.exists() {
+                                    crate::logger::init();
+                                }
+                                let _ = std::process::Command::new("explorer.exe")
+                                    .arg(format!("/select,{}", log_file.display()))
+                                    .spawn();
                             }
 
                             if ui
