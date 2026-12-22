@@ -61,6 +61,18 @@ pub fn show_main_window_native() {
     }
 }
 
+pub fn signal_existing_instance_show() {
+    unsafe {
+        use windows::core::w;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\DisplayDeck_ShowWindow_Event")) {
+            let _ = SetEvent(ev);
+            let _ = CloseHandle(ev);
+        }
+    }
+}
+
 fn acquire_single_instance_or_focus(wait_for_release: bool) -> Option<windows::Win32::Foundation::HANDLE> {
     unsafe {
         use windows::core::w;
@@ -78,6 +90,7 @@ fn acquire_single_instance_or_focus(wait_for_release: bool) -> Option<windows::W
                     continue;
                 }
                 show_main_window_native();
+                signal_existing_instance_show();
                 return None;
             }
             return Some(handle);
@@ -351,6 +364,30 @@ fn main() -> eframe::Result<()> {
             let settings_bg = Arc::clone(&settings_for_bg);
             let last_bg = Arc::clone(&last_id_for_bg);
             let vis_bg = Arc::clone(&visible_for_bg);
+
+            {
+                let vis_wake = Arc::clone(&visible_for_bg);
+                let tx_wake = event_tx.clone();
+                let ctx_wake = cc.egui_ctx.clone();
+                unsafe {
+                    use windows::core::w;
+                    use windows::Win32::System::Threading::CreateEventW;
+                    if let Ok(ev) = CreateEventW(None, false, false, w!("Local\\DisplayDeck_ShowWindow_Event")) {
+                        let raw_ev = ev.0 as usize;
+                        std::thread::spawn(move || {
+                            use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+                            use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+                            let handle = HANDLE(raw_ev as *mut _);
+                            while WaitForSingleObject(handle, INFINITE) == WAIT_OBJECT_0 {
+                                vis_wake.store(true, Ordering::Relaxed);
+                                show_main_window_native();
+                                let _ = tx_wake.send(AppEvent::ShowWindow);
+                                ctx_wake.request_repaint();
+                            }
+                        });
+                    }
+                }
+            }
 
             // Event-driven listener: blocks with 0% CPU until a tray or hotkey event arrives.
             std::thread::spawn(move || {

@@ -186,6 +186,7 @@ pub struct DisplayDeckApp {
     pub window_visible: Arc<AtomicBool>,
     pub last_applied_profile_id: Arc<Mutex<Option<String>>>,
     pub should_quit: bool,
+    hidden_at: Option<Instant>,
 
     update_state: UpdateUiState,
     palette: Palette,
@@ -279,6 +280,7 @@ impl DisplayDeckApp {
             window_visible,
             last_applied_profile_id,
             should_quit: false,
+            hidden_at: None,
             update_state: UpdateUiState::Idle,
             palette,
             selection: initial_selection,
@@ -319,6 +321,7 @@ impl DisplayDeckApp {
 
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
         self.window_visible.store(false, Ordering::Relaxed);
+        self.hidden_at = Some(Instant::now());
         self.available_modes_cache.clear();
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         crate::trim_process_memory();
@@ -786,6 +789,7 @@ impl DisplayDeckApp {
             match ev {
                 AppEvent::ShowWindow => {
                     self.window_visible.store(true, Ordering::Relaxed);
+                    self.hidden_at = None;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -793,6 +797,7 @@ impl DisplayDeckApp {
                 }
                 AppEvent::QuickSave => {
                     self.window_visible.store(true, Ordering::Relaxed);
+                    self.hidden_at = None;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -1018,7 +1023,17 @@ impl eframe::App for DisplayDeckApp {
         }
 
         if !self.window_visible.load(Ordering::Relaxed) {
-            return;
+            let externally_focused = self
+                .hidden_at
+                .map_or(true, |t| t.elapsed() >= Duration::from_millis(400))
+                && ctx.input(|i| i.viewport().focused == Some(true));
+            if externally_focused {
+                self.window_visible.store(true, Ordering::Relaxed);
+                self.hidden_at = None;
+                self.refresh_live();
+            } else {
+                return;
+            }
         }
 
         if let Some(toast) = &self.toast {

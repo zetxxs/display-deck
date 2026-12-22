@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.3] - 2026-12-22
+
+### Fixed
+- **Black Window on Tray Restore via Second Launch**: Added a cross-process wake event (`Local\DisplayDeck_ShowWindow_Event`) and a viewport focus fallback so launching `display-deck.exe` while an instance is minimized to the tray properly restores `window_visible` and repaints the UI instead of showing a black window.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added
