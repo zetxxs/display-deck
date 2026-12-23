@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.1] - 2026-12-23
+
+### Added
+- **Start Minimized to System Tray Setting**: Added a **Start minimized to system tray** toggle in **Settings → General** (translated across all 16 languages) so users can always launch DisplayDeck silently in the tray.
+
+### Fixed
+- **Minimized Startup Reliability**: Fixed `--minimized`, Windows autostart, and `start_minimized` startup so `eframe` no longer flashes or restores the main window on the first frame.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

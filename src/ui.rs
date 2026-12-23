@@ -184,6 +184,7 @@ pub struct DisplayDeckApp {
     pub last_applied_profile_id: Arc<Mutex<Option<String>>>,
     pub should_quit: bool,
     hidden_at: Option<Instant>,
+    pending_initial_hide: bool,
     live_comm_audio_enabled: bool,
     show_audio_comm_help: bool,
 
@@ -268,6 +269,10 @@ impl DisplayDeckApp {
         };
 
         let auto_check = updater::should_auto_check(&settings, profile::now_unix());
+        let initially_hidden = !window_visible.load(Ordering::Relaxed);
+        if initially_hidden {
+            cc.egui_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
         let mut app = Self {
             shared_profiles,
             shared_settings,
@@ -280,7 +285,8 @@ impl DisplayDeckApp {
             window_visible,
             last_applied_profile_id,
             should_quit: false,
-            hidden_at: None,
+            hidden_at: if initially_hidden { Some(Instant::now()) } else { None },
+            pending_initial_hide: initially_hidden,
             live_comm_audio_enabled,
             show_audio_comm_help: false,
             update_state: UpdateUiState::Idle,
@@ -797,6 +803,7 @@ impl DisplayDeckApp {
                 AppEvent::ShowWindow => {
                     self.window_visible.store(true, Ordering::Relaxed);
                     self.hidden_at = None;
+                    self.pending_initial_hide = false;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -813,6 +820,7 @@ impl DisplayDeckApp {
                 AppEvent::EditProfileHotkey(pid) => {
                     self.window_visible.store(true, Ordering::Relaxed);
                     self.hidden_at = None;
+                    self.pending_initial_hide = false;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -1017,6 +1025,14 @@ impl eframe::App for DisplayDeckApp {
         }
 
         if !self.window_visible.load(Ordering::Relaxed) {
+            if self.pending_initial_hide {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                crate::hide_main_window_native();
+                self.hidden_at = Some(Instant::now());
+                self.pending_initial_hide = false;
+                crate::trim_process_memory();
+                return;
+            }
             let externally_focused = self
                 .hidden_at
                 .map_or(true, |t| t.elapsed() >= Duration::from_millis(400))
@@ -3093,6 +3109,14 @@ impl DisplayDeckApp {
                                 }
                                 Err(e) => self.show_toast(e, true),
                             }
+                        }
+
+                        ui.add_space(6.0);
+                        if ui
+                            .checkbox(&mut self.settings.start_minimized, s.start_minimized_label)
+                            .changed()
+                        {
+                            settings_changed = true;
                         }
 
                         ui.add_space(8.0);

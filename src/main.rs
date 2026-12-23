@@ -58,6 +58,18 @@ pub fn show_main_window_native() {
     }
 }
 
+pub fn hide_main_window_native() {
+    unsafe {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_HIDE};
+        if let Ok(hwnd) = FindWindowW(None, w!("DisplayDeck")) {
+            if !hwnd.0.is_null() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
 pub fn signal_existing_instance_show() {
     unsafe {
         use windows::core::w;
@@ -281,10 +293,10 @@ fn main() -> eframe::Result<()> {
         None => std::process::exit(0),
     };
 
-    let start_minimized = std::env::args().any(|a| a == "--minimized");
-
     let mut settings = profile::load_settings();
     settings.start_with_windows = autostart::is_enabled();
+    let start_minimized =
+        std::env::args().any(|a| a == "--minimized") || settings.start_minimized;
     logger::init();
     let shared_settings = Arc::new(Mutex::new(settings.clone()));
 
@@ -321,6 +333,7 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([960.0, 630.0])
         .with_min_inner_size([760.0, 520.0])
         .with_visible(!start_minimized)
+        .with_active(!start_minimized)
         .with_icon(icon);
 
     let native_options = eframe::NativeOptions {
