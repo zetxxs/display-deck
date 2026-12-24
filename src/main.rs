@@ -130,7 +130,7 @@ fn handle_cli_if_present() -> Option<i32> {
                 start_minimized = true;
                 i += 1;
             }
-            "--relaunch" => {
+            "--relaunch" | "--show" => {
                 i += 1;
             }
             "--install-high-priority-autostart" => {
@@ -318,10 +318,14 @@ fn main() -> eframe::Result<()> {
     if is_first_run {
         let _ = profile::save_settings(&settings);
     }
-    let start_minimized = if is_first_run {
+    let force_show = std::env::args().any(|a| a == "--show");
+    let force_minimized = std::env::args().any(|a| a == "--minimized");
+    let start_minimized = if is_first_run || force_show {
         false
+    } else if wait_relaunch {
+        force_minimized
     } else {
-        std::env::args().any(|a| a == "--minimized") || settings.start_minimized
+        force_minimized || settings.start_minimized
     };
     logger::init();
     let shared_settings = Arc::new(Mutex::new(settings.clone()));

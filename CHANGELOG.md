@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.1] - 2026-12-24
+
+### Added
+- **Non-Destructive Setup Rerun & Dedicated General Groups**: Reorganized **Settings → General** into 4 clean groups (**Window behavior**, **Language**, **Backup and diagnostics**, and **Setup and tour**) and added **Re-run setup (keep data)** alongside **Retake tour** and **Reset from scratch**.
+
+### Fixed
+- **Auto-Reopen After Update**: Detached the relaunched process with `--relaunch --show` (or `--minimized` when updated silently in tray) and immediately released the single-instance mutex so the updated app reopens reliably.
+- **Tour & Modal Polish**: Fixed horizontal box overflows in Settings, centered vertical text padding on modal/onboarding/tour buttons, kept the spotlight highlight inside viewport bounds, and prevented tour callouts from overlapping highlighted UI regions.
+
+### Performance
+- Removed unused bundled emoji fonts (`NotoEmoji-Regular`, `emoji-icon-font`) from the font atlas, deferred heavy Task Scheduler/CCD/audio queries when starting minimized to tray, and cleared/shrunk live display caches on tray hide.
+
 ## [0.7.0] - 2026-12-24
 
 ### Added

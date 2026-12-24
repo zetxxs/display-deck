@@ -426,10 +426,25 @@ impl DisplayDeckApp {
         let palette = Palette::from_settings(&settings);
         apply_palette_theme(&cc.egui_ctx, &palette, &settings);
 
-        let live_config = display::capture_current_config().ok();
-        let audio_devices_cache = audio::list_playback_devices();
+        let initially_hidden = !window_visible.load(Ordering::Relaxed);
+        if initially_hidden {
+            cc.egui_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+
+        let live_config = if initially_hidden {
+            None
+        } else {
+            display::capture_current_config().ok()
+        };
+        let audio_devices_cache = if initially_hidden {
+            Vec::new()
+        } else {
+            audio::list_playback_devices()
+        };
         let live_comm_audio_enabled = has_distinct_comm_audio(&audio_devices_cache);
-        let (initial_selection, working_monitors, rename_buffer) = {
+        let (initial_selection, working_monitors, rename_buffer) = if initially_hidden {
+            (ViewSelection::LiveState, Vec::new(), String::new())
+        } else {
             let guard = shared_profiles.lock().unwrap();
             if let Some(first) = guard.first() {
                 let mons = if let Some(ref live) = live_config {
@@ -458,10 +473,6 @@ impl DisplayDeckApp {
         };
 
         let auto_check = updater::should_auto_check(&settings, profile::now_unix());
-        let initially_hidden = !window_visible.load(Ordering::Relaxed);
-        if initially_hidden {
-            cc.egui_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-        }
         let mut app = Self {
             shared_profiles,
             shared_settings,
@@ -501,7 +512,11 @@ impl DisplayDeckApp {
             onboarding_step: 0,
             tour_step: None,
             tour_anchors: TourAnchors::default(),
-            autostart_high_priority: autostart::is_high_priority_enabled(),
+            autostart_high_priority: if is_first_run {
+                autostart::is_high_priority_enabled()
+            } else {
+                false
+            },
             show_reset_confirm_modal: false,
             hotkey_modal_target: None,
             hotkey_draft: HotkeyBinding {
@@ -525,6 +540,9 @@ impl DisplayDeckApp {
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
         self.window_visible.store(false, Ordering::Relaxed);
         self.hidden_at = Some(Instant::now());
+        self.live_config = None;
+        self.working_monitors.clear();
+        self.working_monitors.shrink_to_fit();
         self.available_modes_cache.clear();
         self.available_modes_cache.shrink_to_fit();
         self.audio_devices_cache.clear();
@@ -1099,14 +1117,23 @@ impl DisplayDeckApp {
                 }
                 AppEvent::UpdateInstallFinished(res) => match res {
                     Ok(exe_path) => {
+                        use std::os::windows::process::CommandExt;
+                        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+                        let mode_flag = if self.window_visible.load(Ordering::Relaxed) {
+                            "--show"
+                        } else {
+                            "--minimized"
+                        };
                         self.show_toast(s.update_installed_restarting, false);
                         if std::process::Command::new(&exe_path)
-                            .arg("--relaunch")
+                            .args(["--relaunch", mode_flag])
+                            .creation_flags(CREATE_NEW_PROCESS_GROUP)
                             .spawn()
                             .is_ok()
                         {
-                            self.should_quit = true;
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                            self.hotkey_manager = None;
+                            self.tray_manager = None;
+                            std::process::exit(0);
                         }
                     }
                     Err(e) => {
@@ -1248,6 +1275,7 @@ impl eframe::App for DisplayDeckApp {
                 crate::hide_main_window_native();
                 self.hidden_at = Some(Instant::now());
                 self.pending_initial_hide = false;
+                ctx.forget_all_images();
                 crate::trim_process_memory();
                 return;
             }
@@ -1502,12 +1530,11 @@ impl DisplayDeckApp {
                         });
 
                         ui.add_space(6.0);
-                        let mut save_clicked = false;
-                        let save_r = ui
+                        let save_resp = ui
                             .scope(|ui| {
                                 ui.spacing_mut().button_padding = Vec2::new(12.0, 5.0);
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                save_clicked = ui.add(
+                                ui.add(
                                     egui::Button::image_and_text(
                                         icons::svg_icon(icons::URI_PLUS, icons::PLUS_SVG, 13.5, Some(Color32::WHITE)),
                                         RichText::new(s.save_profile_btn)
@@ -1517,13 +1544,12 @@ impl DisplayDeckApp {
                                     )
                                     .fill(pal.accent)
                                     .stroke(Stroke::NONE)
-                                    .min_size(Vec2::new(0.0, 28.0))
                                     .corner_radius(CornerRadius::same(6)),
                                 )
-                                .clicked();
                             })
-                            .response
-                            .rect;
+                            .inner;
+                        let save_clicked = save_resp.clicked();
+                        let save_r = save_resp.rect;
                         actions_rect = Some(match actions_rect {
                             Some(r) => r.union(save_r),
                             None => save_r,
@@ -3485,6 +3511,8 @@ impl DisplayDeckApp {
                             .id_salt("settings_content_scroll")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
+                                let body_w = (ui.available_width() - 12.0).max(200.0);
+                                ui.set_max_width(body_w);
                                 match self.settings_tab {
                                     SettingsTab::General => {
                                         settings_group(ui, &pal, s.settings_section_window, |ui| {
@@ -3504,9 +3532,11 @@ impl DisplayDeckApp {
                                                     settings_changed = true;
                                                 }
                                             });
+                                        });
 
-                                            settings_divider(ui, &pal);
+                                        ui.add_space(12.0);
 
+                                        settings_group(ui, &pal, s.language_label.trim_end_matches(':'), |ui| {
                                             settings_row(ui, &pal, s.language_label.trim_end_matches(':'), None, |ui| {
                                                 let current_lang_label = if self.settings.language == "auto" {
                                                     s.language_auto
@@ -3540,7 +3570,7 @@ impl DisplayDeckApp {
                                             });
                                         });
 
-                                        ui.add_space(14.0);
+                                        ui.add_space(12.0);
 
                                         settings_group(ui, &pal, s.settings_section_data, |ui| {
                                             ui.horizontal_wrapped(|ui| {
@@ -3643,6 +3673,22 @@ impl DisplayDeckApp {
 
                                             settings_divider(ui, &pal);
 
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(
+                                                        "CLI: display-deck.exe --apply \"Name\" | --save \"Name\" | --off | --minimized",
+                                                    )
+                                                    .monospace()
+                                                    .size(10.5)
+                                                    .color(pal.ink_muted),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+
+                                        ui.add_space(12.0);
+
+                                        settings_group(ui, &pal, s.settings_section_assistant, |ui| {
                                             ui.horizontal_wrapped(|ui| {
                                                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
                                                 let tour_btn = ui.add(
@@ -3657,6 +3703,23 @@ impl DisplayDeckApp {
                                                 if tour_btn.clicked() {
                                                     self.show_settings_modal = false;
                                                     self.tour_step = Some(0);
+                                                }
+
+                                                let rerun_btn = ui.add(
+                                                    egui::Button::new(RichText::new(s.rerun_setup_keep_btn).size(12.0))
+                                                        .fill(pal.bg_elevated)
+                                                        .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                        .min_size(Vec2::new(0.0, 28.0)),
+                                                );
+                                                if rerun_btn.hovered() {
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                if rerun_btn.clicked() {
+                                                    self.autostart_high_priority = autostart::is_high_priority_enabled();
+                                                    self.show_settings_modal = false;
+                                                    self.tour_step = None;
+                                                    self.onboarding_step = 0;
+                                                    self.show_onboarding_modal = true;
                                                 }
 
                                                 let reset_btn = ui.add(
@@ -3676,17 +3739,6 @@ impl DisplayDeckApp {
                                                     self.show_reset_confirm_modal = true;
                                                 }
                                             });
-
-                                            settings_divider(ui, &pal);
-
-                                            ui.label(
-                                                RichText::new(
-                                                    "CLI: display-deck.exe --apply \"Name\" | --save \"Name\" | --off | --minimized",
-                                                )
-                                                .monospace()
-                                                .size(10.5)
-                                                .color(pal.ink_muted),
-                                            );
                                         });
                                     }
                                     SettingsTab::Startup => {
@@ -5073,14 +5125,14 @@ impl DisplayDeckApp {
 
                 ui.add_space(18.0);
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding = Vec2::new(14.0, 7.0);
                     let confirm_btn = ui.add(
                         egui::Button::new(
                             RichText::new(s.reset_confirm_action)
                                 .color(contrast_text_on(pal.danger))
                                 .strong(),
                         )
-                        .fill(pal.danger)
-                        .min_size(Vec2::new(0.0, 30.0)),
+                        .fill(pal.danger),
                     );
                     if confirm_btn.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -5112,11 +5164,11 @@ impl DisplayDeckApp {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().button_padding = Vec2::new(14.0, 7.0);
                         let cancel_btn = ui.add(
                             egui::Button::new(RichText::new(s.cancel).size(12.5))
                                 .fill(pal.bg_elevated)
-                                .stroke(Stroke::new(1.0_f32, pal.hairline))
-                                .min_size(Vec2::new(0.0, 30.0)),
+                                .stroke(Stroke::new(1.0_f32, pal.hairline)),
                         );
                         if cancel_btn.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -5395,6 +5447,7 @@ impl DisplayDeckApp {
                         );
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().button_padding = Vec2::new(14.0, 7.0);
                             let tour_btn = ui.add(
                                 egui::Button::new(
                                     RichText::new(ob.start_tour_btn)
@@ -5402,8 +5455,7 @@ impl DisplayDeckApp {
                                         .strong()
                                         .size(13.0),
                                 )
-                                .fill(pal.accent)
-                                .min_size(Vec2::new(0.0, 34.0)),
+                                .fill(pal.accent),
                             );
                             if tour_btn.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -5417,8 +5469,7 @@ impl DisplayDeckApp {
                             let skip_btn = ui.add(
                                 egui::Button::new(RichText::new(ob.skip_tour_btn).size(12.5))
                                     .fill(pal.bg_elevated)
-                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
-                                    .min_size(Vec2::new(0.0, 34.0)),
+                                    .stroke(Stroke::new(1.0_f32, pal.hairline)),
                             );
                             if skip_btn.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -5433,12 +5484,12 @@ impl DisplayDeckApp {
 
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().button_padding = Vec2::new(14.0, 7.0);
                         if self.onboarding_step > 0 {
                             let back_btn = ui.add(
                                 egui::Button::new(RichText::new(ob.back_btn).size(12.5))
                                     .fill(pal.bg_elevated)
-                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
-                                    .min_size(Vec2::new(0.0, 30.0)),
+                                    .stroke(Stroke::new(1.0_f32, pal.hairline)),
                             );
                             if back_btn.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -5450,6 +5501,7 @@ impl DisplayDeckApp {
 
                         if self.onboarding_step < 3 {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().button_padding = Vec2::new(14.0, 7.0);
                                 let next_btn = ui.add(
                                     egui::Button::new(
                                         RichText::new(ob.next_btn)
@@ -5457,8 +5509,7 @@ impl DisplayDeckApp {
                                             .strong()
                                             .size(12.5),
                                     )
-                                    .fill(pal.accent)
-                                    .min_size(Vec2::new(0.0, 30.0)),
+                                    .fill(pal.accent),
                                 );
                                 if next_btn.hovered() {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -5513,18 +5564,24 @@ impl DisplayDeckApp {
         };
 
         let card_w = 340.0_f32.min((screen.width() - 28.0).max(260.0));
-        let card_h = 154.0_f32;
+        let est_card_h = 172.0_f32;
         let gap = 14.0_f32;
         let scrim = Color32::from_rgba_unmultiplied(8, 8, 10, 178);
 
         let mut card_pos = Pos2::new(
             ((screen.width() - card_w) * 0.5).max(12.0),
-            (screen.height() - card_h - 24.0).max(48.0),
+            (screen.height() - est_card_h - 24.0).max(48.0),
         );
         let mut pointer_dir: Option<(Pos2, Pos2, Pos2)> = None;
 
         if let Some(raw_rect) = target_opt {
-            let hole = raw_rect.expand(4.0).intersect(screen);
+            let safe_bounds = screen.shrink(3.0);
+            let padded = if idx == 0 {
+                raw_rect
+            } else {
+                raw_rect.expand2(Vec2::new(6.0, 4.0))
+            };
+            let hole = padded.intersect(safe_bounds);
             if hole.width() > 2.0 && hole.height() > 2.0 {
                 // 4-quadrant spotlight cutout leaving the highlighted UI region bright
                 egui::Area::new(egui::Id::new("tour_spotlight_scrim"))
@@ -5571,72 +5628,99 @@ impl DisplayDeckApp {
                                 scrim,
                             );
                         }
-                        // Crisp accent outline around the target region (no glow/pulse slop)
+                        // Crisp accent outline kept strictly inside the viewport bounds
                         painter.rect_stroke(
                             hole,
                             CornerRadius::same(pal.radius_panel.min(8)),
                             Stroke::new(2.0_f32, pal.accent),
-                            StrokeKind::Outside,
+                            StrokeKind::Inside,
                         );
                         let _ = ui.allocate_rect(screen, Sense::click());
                     });
 
-                let max_x = (screen.right() - card_w - 12.0).max(12.0);
-                let max_y = (screen.bottom() - card_h - 12.0).max(12.0);
-                match idx {
-                    0 => {
-                        // Sidebar: place card to the right of the sidebar
-                        let x = (hole.right() + gap).clamp(12.0, max_x);
-                        let y = (hole.top() + 64.0).clamp(12.0, max_y);
-                        card_pos = Pos2::new(x, y);
-                        let py = (y + 38.0).clamp(hole.top() + 12.0, hole.bottom() - 12.0);
-                        pointer_dir = Some((
-                            Pos2::new(x, py - 7.0),
-                            Pos2::new(x, py + 7.0),
-                            Pos2::new(x - 8.0, py),
-                        ));
+                #[derive(Clone, Copy)]
+                enum Side {
+                    Right,
+                    Below,
+                    Left,
+                    Above,
+                }
+                let order: [Side; 4] = match idx {
+                    0 => [Side::Right, Side::Below, Side::Left, Side::Above],
+                    1 | 2 => [Side::Below, Side::Left, Side::Above, Side::Right],
+                    3 => [Side::Below, Side::Right, Side::Left, Side::Above],
+                    _ => [Side::Above, Side::Right, Side::Left, Side::Below],
+                };
+                let safe_card_bounds = screen.shrink(12.0);
+                let max_x = (safe_card_bounds.right() - card_w).max(safe_card_bounds.left());
+                let max_y = (safe_card_bounds.bottom() - est_card_h).max(safe_card_bounds.top());
+
+                let mut chosen: Option<(Pos2, Option<(Pos2, Pos2, Pos2)>)> = None;
+                for side in order {
+                    let pos = match side {
+                        Side::Right => Pos2::new(
+                            hole.right() + gap,
+                            (hole.top() + 56.0).clamp(safe_card_bounds.top(), max_y),
+                        ),
+                        Side::Left => Pos2::new(
+                            hole.left() - gap - card_w,
+                            (hole.top() + 56.0).clamp(safe_card_bounds.top(), max_y),
+                        ),
+                        Side::Below => Pos2::new(
+                            (hole.center().x - card_w * 0.5).clamp(safe_card_bounds.left(), max_x),
+                            hole.bottom() + gap,
+                        ),
+                        Side::Above => Pos2::new(
+                            (hole.center().x - card_w * 0.5).clamp(safe_card_bounds.left(), max_x),
+                            hole.top() - gap - est_card_h,
+                        ),
+                    };
+                    let cand_rect = Rect::from_min_size(pos, Vec2::new(card_w, est_card_h));
+                    let fits_screen = safe_card_bounds.contains_rect(cand_rect);
+                    let avoids_hole = !cand_rect.intersects(hole);
+                    if fits_screen && avoids_hole {
+                        let ptr = match side {
+                            Side::Right => {
+                                let py = (pos.y + 38.0).clamp(hole.top() + 12.0, hole.bottom() - 12.0);
+                                Some((
+                                    Pos2::new(pos.x, py - 7.0),
+                                    Pos2::new(pos.x, py + 7.0),
+                                    Pos2::new(pos.x - 8.0, py),
+                                ))
+                            }
+                            Side::Left => {
+                                let py = (pos.y + 38.0).clamp(hole.top() + 12.0, hole.bottom() - 12.0);
+                                Some((
+                                    Pos2::new(pos.x + card_w, py - 7.0),
+                                    Pos2::new(pos.x + card_w, py + 7.0),
+                                    Pos2::new(pos.x + card_w + 8.0, py),
+                                ))
+                            }
+                            Side::Below => {
+                                let px = hole.center().x.clamp(pos.x + 20.0, pos.x + card_w - 20.0);
+                                Some((
+                                    Pos2::new(px - 7.0, pos.y),
+                                    Pos2::new(px + 7.0, pos.y),
+                                    Pos2::new(px, pos.y - 8.0),
+                                ))
+                            }
+                            Side::Above => {
+                                let px = hole.center().x.clamp(pos.x + 20.0, pos.x + card_w - 20.0);
+                                Some((
+                                    Pos2::new(px - 7.0, pos.y + est_card_h),
+                                    Pos2::new(px + 7.0, pos.y + est_card_h),
+                                    Pos2::new(px, pos.y + est_card_h + 8.0),
+                                ))
+                            }
+                        };
+                        chosen = Some((pos, ptr));
+                        break;
                     }
-                    1 | 2 => {
-                        // Top bar / Workspace header: place card below target
-                        let x = (hole.right() - card_w).clamp(12.0, max_x);
-                        let y = (hole.bottom() + gap).clamp(12.0, max_y);
-                        card_pos = Pos2::new(x, y);
-                        let px = hole.center().x.clamp(x + 20.0, x + card_w - 20.0);
-                        pointer_dir = Some((
-                            Pos2::new(px - 7.0, y),
-                            Pos2::new(px + 7.0, y),
-                            Pos2::new(px, y - 8.0),
-                        ));
-                    }
-                    3 => {
-                        // 2D stage: prefer below if it fits, else above
-                        let x = (hole.center().x - card_w * 0.5).clamp(12.0, max_x);
-                        if hole.bottom() + gap + card_h <= screen.bottom() - 8.0 {
-                            let y = hole.bottom() + gap;
-                            card_pos = Pos2::new(x, y);
-                            let px = hole.center().x.clamp(x + 20.0, x + card_w - 20.0);
-                            pointer_dir = Some((
-                                Pos2::new(px - 7.0, y),
-                                Pos2::new(px + 7.0, y),
-                                Pos2::new(px, y - 8.0),
-                            ));
-                        } else {
-                            let y = (hole.top() - card_h - gap).clamp(12.0, max_y);
-                            card_pos = Pos2::new(x, y);
-                        }
-                    }
-                    _ => {
-                        // Inspector & bottom audio/hotkey cards: place card above target
-                        let x = (hole.center().x - card_w * 0.5).clamp(12.0, max_x);
-                        let y = (hole.top() - card_h - gap).clamp(12.0, max_y);
-                        card_pos = Pos2::new(x, y);
-                        let px = hole.center().x.clamp(x + 20.0, x + card_w - 20.0);
-                        pointer_dir = Some((
-                            Pos2::new(px - 7.0, y + card_h),
-                            Pos2::new(px + 7.0, y + card_h),
-                            Pos2::new(px, y + card_h + 8.0),
-                        ));
-                    }
+                }
+
+                if let Some((pos, ptr)) = chosen {
+                    card_pos = pos;
+                    pointer_dir = ptr;
                 }
             }
         }
@@ -5662,7 +5746,8 @@ impl DisplayDeckApp {
             .movable(false)
             .order(egui::Order::Foreground)
             .fixed_pos(card_pos)
-            .fixed_size(Vec2::new(card_w, card_h))
+            .min_width(card_w)
+            .max_width(card_w)
             .frame(
                 egui::Frame::new()
                     .fill(pal.bg_chrome)
@@ -5712,42 +5797,45 @@ impl DisplayDeckApp {
                 });
 
                 ui.add_space(6.0);
-                ui.label(RichText::new(body).size(12.5).color(pal.ink_secondary));
+                ui.add(
+                    egui::Label::new(RichText::new(body).size(12.5).color(pal.ink_secondary))
+                        .wrap(),
+                );
 
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.horizontal(|ui| {
-                        if idx > 0 {
-                            let prev_btn = ui.add(
-                                egui::Button::new(RichText::new(ob.tour_prev_btn).size(12.0))
-                                    .fill(pal.bg_elevated)
-                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
-                                    .min_size(Vec2::new(0.0, 28.0)),
-                            );
-                            if prev_btn.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            if prev_btn.clicked() {
-                                self.tour_step = Some(idx - 1);
-                            }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding = Vec2::new(12.0, 6.0);
+                    if idx > 0 {
+                        let prev_btn = ui.add(
+                            egui::Button::new(RichText::new(ob.tour_prev_btn).size(12.0))
+                                .fill(pal.bg_elevated)
+                                .stroke(Stroke::new(1.0_f32, pal.hairline)),
+                        );
+                        if prev_btn.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
+                        if prev_btn.clicked() {
+                            self.tour_step = Some(idx - 1);
+                        }
+                    }
 
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let is_last = idx + 1 >= total;
-                            let next_label = if is_last {
-                                ob.tour_finish_btn
-                            } else {
-                                ob.tour_next_btn
-                            };
-                            let next_btn = ui.add(
-                                egui::Button::new(
-                                    RichText::new(next_label)
-                                        .color(contrast_text_on(pal.accent))
-                                        .strong()
-                                        .size(12.0),
-                                )
-                                .fill(pal.accent)
-                                .min_size(Vec2::new(0.0, 28.0)),
-                            );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().button_padding = Vec2::new(12.0, 6.0);
+                        let is_last = idx + 1 >= total;
+                        let next_label = if is_last {
+                            ob.tour_finish_btn
+                        } else {
+                            ob.tour_next_btn
+                        };
+                        let next_btn = ui.add(
+                            egui::Button::new(
+                                RichText::new(next_label)
+                                    .color(contrast_text_on(pal.accent))
+                                    .strong()
+                                    .size(12.0),
+                            )
+                            .fill(pal.accent),
+                        );
                             if next_btn.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
@@ -5760,7 +5848,6 @@ impl DisplayDeckApp {
                             }
                         });
                     });
-                });
             })
         {
             ctx.move_to_top(win_resp.response.layer_id);
@@ -6000,6 +6087,7 @@ fn settings_group(
     title: &str,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
+    let outer_w = ui.available_width();
     ui.label(
         RichText::new(title)
             .size(12.0)
@@ -6013,7 +6101,9 @@ fn settings_group(
         .corner_radius(CornerRadius::same(pal.radius_panel))
         .inner_margin(Margin::symmetric(14, 11))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            let inner_w = (outer_w - 30.0).max(140.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
             add_contents(ui);
         });
 }
@@ -6028,11 +6118,11 @@ fn settings_row(
     let total_w = ui.available_width();
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.set_max_width((total_w * 0.62).max(160.0));
+            ui.set_max_width((total_w * 0.62).max(140.0));
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(title).size(12.5).color(pal.ink_primary));
+            ui.add(egui::Label::new(RichText::new(title).size(12.5).color(pal.ink_primary)).wrap());
             if let Some(d) = desc {
-                ui.label(RichText::new(d).size(11.0).color(pal.ink_muted));
+                ui.add(egui::Label::new(RichText::new(d).size(11.0).color(pal.ink_muted)).wrap());
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -6080,13 +6170,16 @@ fn segmented_control<T: Copy + PartialEq>(
 ) -> bool {
     let mut changed = false;
     let count = options.len().max(1);
+    let outer_w = ui.available_width();
     egui::Frame::new()
         .fill(pal.bg_desk)
         .stroke(Stroke::new(1.0_f32, pal.hairline))
         .corner_radius(CornerRadius::same(pal.radius_ctrl))
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            let inner_w = (outer_w - 8.0).max(120.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
             ui.columns(count, |cols| {
                 for (i, &(val, label)) in options.iter().enumerate() {
                     let active = *current == val;
@@ -6405,9 +6498,14 @@ fn sidebar_live_row(
 fn setup_fonts(ctx: &egui::Context, lang: Language) {
     let mut fonts = FontDefinitions::default();
 
-    // Remove heavy unused bundled fonts to reduce memory footprint
+    // Remove heavy unused bundled fonts (including emoji fonts) to reduce memory footprint
     fonts.font_data.remove("Ubuntu-Light");
     fonts.font_data.remove("Hack");
+    fonts.font_data.remove("NotoEmoji-Regular");
+    fonts.font_data.remove("emoji-icon-font");
+    for family in fonts.families.values_mut() {
+        family.retain(|name| fonts.font_data.contains_key(name));
+    }
 
     let prop_bytes = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf")
         .or_else(|_| std::fs::read("C:\\Windows\\Fonts\\arial.ttf"));
