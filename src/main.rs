@@ -133,6 +133,20 @@ fn handle_cli_if_present() -> Option<i32> {
             "--relaunch" => {
                 i += 1;
             }
+            "--install-high-priority-autostart" => {
+                return Some(if autostart::install_high_priority_task_now().is_ok() {
+                    0
+                } else {
+                    1
+                });
+            }
+            "--remove-high-priority-autostart" => {
+                return Some(if autostart::remove_high_priority_task_now().is_ok() {
+                    0
+                } else {
+                    1
+                });
+            }
             "--help" | "-h" => {
                 attach_parent_console_if_needed();
                 println!(

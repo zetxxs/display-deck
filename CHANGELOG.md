@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0] - 2026-12-24
+
+### Added
+- **Wallpaper Engine-Style High-Priority Startup (Administrator / UAC)**: Added a **High priority (Administrator)** toggle in both **Settings → Startup** and the first-run setup wizard. Uses `ShellExecuteExW` (`runas`) to register a Task Scheduler v1.2 logon task with `HighestAvailable` run level and `<Priority>4</Priority>` (Above Normal) so Windows launches DisplayDeck ahead of regular startup apps, cleanly stepping back to standard `HKCU\...\Run` autostart when disabled.
+- **Dynamic Spotlight Guided Tour (6 Steps)**: Upgraded the guided tour to spotlight real UI regions with a 4-quadrant dimmed cutout, crisp accent border, directional pointer, and smart callout placement across: Profiles Sidebar, Top Action Bar, Profile/Layout Controls, 2D Display Stage, Display Inspector, and Audio/Hotkey Cards.
+
 ## [0.6.0] - 2026-12-24
 
 ### Added
