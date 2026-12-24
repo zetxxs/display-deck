@@ -1281,7 +1281,7 @@ impl eframe::App for DisplayDeckApp {
             }
             let externally_focused = self
                 .hidden_at
-                .map_or(true, |t| t.elapsed() >= Duration::from_millis(400))
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(400))
                 && ctx.input(|i| i.viewport().focused == Some(true));
             if externally_focused {
                 self.window_visible.store(true, Ordering::Relaxed);
@@ -5655,7 +5655,8 @@ impl DisplayDeckApp {
                 let max_x = (safe_card_bounds.right() - card_w).max(safe_card_bounds.left());
                 let max_y = (safe_card_bounds.bottom() - est_card_h).max(safe_card_bounds.top());
 
-                let mut chosen: Option<(Pos2, Option<(Pos2, Pos2, Pos2)>)> = None;
+                type TourPlacement = (Pos2, Option<(Pos2, Pos2, Pos2)>);
+                let mut chosen: Option<TourPlacement> = None;
                 for side in order {
                     let pos = match side {
                         Side::Right => Pos2::new(
@@ -6528,6 +6529,11 @@ fn setup_fonts(ctx: &egui::Context, lang: Language) {
         Language::Zh => &[
             "C:\\Windows\\Fonts\\msyh.ttc",
             "C:\\Windows\\Fonts\\simhei.ttf",
+        ],
+        Language::ZhTw => &[
+            "C:\\Windows\\Fonts\\msjh.ttc",
+            "C:\\Windows\\Fonts\\msyh.ttc",
+            "C:\\Windows\\Fonts\\mingliu.ttc",
         ],
         Language::Ko => &["C:\\Windows\\Fonts\\malgun.ttf"],
         _ => &[],

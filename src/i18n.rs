@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod extra_langs;
+mod onboarding;
+
+pub use onboarding::onboarding_copy;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     Es,
@@ -26,6 +31,18 @@ pub enum Language {
     Nb,
     Da,
     Fi,
+    Sk,
+    Hr,
+    Bg,
+    Sr,
+    Sl,
+    Ca,
+    Lt,
+    Lv,
+    Et,
+    Ms,
+    Tl,
+    ZhTw,
 }
 
 pub const LANGUAGE_CHOICES: &[(&str, &str)] = &[
@@ -44,22 +61,35 @@ pub const LANGUAGE_CHOICES: &[(&str, &str)] = &[
     ("sv", "Svenska"),
     ("id", "Bahasa Indonesia"),
     ("ja", "日本語"),
-    ("zh", "中文"),
+    ("zh", "中文 (简体)"),
+    ("zh-tw", "繁體中文"),
     ("ko", "한국어"),
     ("cs", "Čeština"),
+    ("sk", "Slovenčina"),
     ("ro", "Română"),
     ("hu", "Magyar"),
+    ("hr", "Hrvatski"),
+    ("sr", "Srpski"),
+    ("sl", "Slovenščina"),
+    ("bg", "Български"),
     ("el", "Ελληνικά"),
     ("vi", "Tiếng Việt"),
     ("nb", "Norsk"),
     ("da", "Dansk"),
     ("fi", "Suomi"),
+    ("ca", "Català"),
+    ("lt", "Lietuvių"),
+    ("lv", "Latviešu"),
+    ("et", "Eesti"),
+    ("ms", "Bahasa Melayu"),
+    ("tl", "Filipino"),
 ];
 
 pub fn detect_system_language() -> Language {
     unsafe {
         let lang_id = windows::Win32::Globalization::GetUserDefaultUILanguage();
         let primary = lang_id & 0x03FF;
+        let sub = (lang_id >> 10) & 0x003F;
         match primary {
             0x0A => Language::Es,
             0x09 => Language::En,
@@ -75,16 +105,32 @@ pub fn detect_system_language() -> Language {
             0x1D => Language::Sv,
             0x21 => Language::Id,
             0x11 => Language::Ja,
-            0x04 => Language::Zh,
+            0x04 => match sub {
+                0x01 | 0x03 | 0x05 => Language::ZhTw,
+                _ => Language::Zh,
+            },
             0x12 => Language::Ko,
             0x05 => Language::Cs,
+            0x1B => Language::Sk,
             0x18 => Language::Ro,
             0x0E => Language::Hu,
+            0x1A => match sub {
+                0x02 | 0x03 | 0x06 | 0x07 | 0x09 | 0x0A | 0x0B | 0x0C => Language::Sr,
+                _ => Language::Hr,
+            },
+            0x24 => Language::Sl,
+            0x02 => Language::Bg,
             0x08 => Language::El,
             0x2A => Language::Vi,
             0x14 => Language::Nb,
             0x06 => Language::Da,
             0x0B => Language::Fi,
+            0x03 => Language::Ca,
+            0x27 => Language::Lt,
+            0x26 => Language::Lv,
+            0x25 => Language::Et,
+            0x3E => Language::Ms,
+            0x64 => Language::Tl,
             _ => Language::En,
         }
     }
@@ -107,15 +153,27 @@ pub fn resolve_language(code: &str) -> Language {
         "id" => Language::Id,
         "ja" => Language::Ja,
         "zh" => Language::Zh,
+        "zh-tw" => Language::ZhTw,
         "ko" => Language::Ko,
         "cs" => Language::Cs,
+        "sk" => Language::Sk,
         "ro" => Language::Ro,
         "hu" => Language::Hu,
+        "hr" => Language::Hr,
+        "sr" => Language::Sr,
+        "sl" => Language::Sl,
+        "bg" => Language::Bg,
         "el" => Language::El,
         "vi" => Language::Vi,
         "nb" => Language::Nb,
         "da" => Language::Da,
         "fi" => Language::Fi,
+        "ca" => Language::Ca,
+        "lt" => Language::Lt,
+        "lv" => Language::Lv,
+        "et" => Language::Et,
+        "ms" => Language::Ms,
+        "tl" => Language::Tl,
         _ => detect_system_language(),
     }
 }
@@ -6198,323 +6256,27 @@ pub fn tr(lang: Language) -> &'static Strings {
         Language::Id => &ID,
         Language::Ja => &JA,
         Language::Zh => &ZH,
+        Language::ZhTw => &extra_langs::ZH_TW,
         Language::Ko => &KO,
         Language::Cs => &CS,
+        Language::Sk => &extra_langs::SK,
         Language::Ro => &RO,
         Language::Hu => &HU,
+        Language::Hr => &extra_langs::HR,
+        Language::Sr => &extra_langs::SR,
+        Language::Sl => &extra_langs::SL,
+        Language::Bg => &extra_langs::BG,
         Language::El => &EL,
         Language::Vi => &VI,
         Language::Nb => &NB,
         Language::Da => &DA,
         Language::Fi => &FI,
-    }
-}
-
-pub struct OnboardingCopy {
-    pub title: &'static str,
-    pub step_prefix: &'static str,
-    pub welcome_heading: &'static str,
-    pub welcome_desc: &'static str,
-    pub appearance_heading: &'static str,
-    pub appearance_desc: &'static str,
-    pub startup_heading: &'static str,
-    pub startup_desc: &'static str,
-    pub ready_heading: &'static str,
-    pub ready_desc: &'static str,
-    pub back_btn: &'static str,
-    pub next_btn: &'static str,
-    pub start_tour_btn: &'static str,
-    pub skip_tour_btn: &'static str,
-    pub tour_prev_btn: &'static str,
-    pub tour_next_btn: &'static str,
-    pub tour_finish_btn: &'static str,
-    pub tour_steps: [(&'static str, &'static str); 6],
-}
-
-static ONBOARDING_ES: OnboardingCopy = OnboardingCopy {
-    title: "Configuración inicial de DisplayDeck",
-    step_prefix: "Paso",
-    welcome_heading: "Elige tu idioma",
-    welcome_desc: "Selecciona el idioma de la interfaz y del menú en la bandeja del sistema.",
-    appearance_heading: "Ajusta la apariencia",
-    appearance_desc: "Elige el tema, color de acento y tamaño de fuente para leer con comodidad.",
-    startup_heading: "Inicio con Windows",
-    startup_desc: "Configura si DisplayDeck arranca al iniciar sesión, con máxima prioridad y si restaura tu audio automáticamente.",
-    ready_heading: "Todo listo para empezar",
-    ready_desc: "Puedes hacer un recorrido guiado que resalta cada zona de la interfaz para ver cómo funciona.",
-    back_btn: "Atrás",
-    next_btn: "Siguiente",
-    start_tour_btn: "Iniciar tour guiado",
-    skip_tour_btn: "Empezar sin tour",
-    tour_prev_btn: "Anterior",
-    tour_next_btn: "Siguiente",
-    tour_finish_btn: "Finalizar tour",
-    tour_steps: [
-        (
-            "1. Perfiles y estado en vivo",
-            "Aquí a la izquierda ves el estado actual de tus pantallas y todos tus perfiles guardados. Haz clic en cualquiera para verlo o aplicarlo.",
-        ),
-        (
-            "2. Barra superior de acciones",
-            "Arriba a la derecha puedes crear un perfil nuevo con '+ Guardar perfil', apagar monitores o abrir Ajustes.",
-        ),
-        (
-            "3. Acciones del perfil o layout",
-            "Aquí arriba aplicas el perfil seleccionado, capturas tu distribución actual de Windows o usas los botones rápidos de pantalla.",
-        ),
-        (
-            "4. Escenario visual 2D",
-            "En este espacio se muestran todos tus monitores. Arrástralos para alinear su posición exacta en Windows o haz doble clic en uno apagado para activarlo.",
-        ),
-        (
-            "5. Inspector de pantalla",
-            "Al seleccionar un monitor aquí ajustas resolución, frecuencia (Hz), orientación, escala DPI o lo marcas como principal.",
-        ),
-        (
-            "6. Audio y atajos globales",
-            "Aquí abajo vinculas la salida de audio (y Comunicaciones si usas Sonar o VoiceMeeter) y asignas atajos de teclado globales.",
-        ),
-    ],
-};
-
-static ONBOARDING_EN: OnboardingCopy = OnboardingCopy {
-    title: "DisplayDeck Initial Setup",
-    step_prefix: "Step",
-    welcome_heading: "Choose your language",
-    welcome_desc: "Select the language for the main interface and the system tray menu.",
-    appearance_heading: "Customize appearance",
-    appearance_desc: "Pick your theme, accent color, and font size for comfortable reading.",
-    startup_heading: "Windows startup",
-    startup_desc: "Choose whether DisplayDeck starts at logon, uses high priority, and restores your profile audio automatically.",
-    ready_heading: "You are ready to go",
-    ready_desc: "Take a dynamic guided tour highlighting each area of DisplayDeck, or jump straight in.",
-    back_btn: "Back",
-    next_btn: "Next",
-    start_tour_btn: "Start guided tour",
-    skip_tour_btn: "Start without tour",
-    tour_prev_btn: "Previous",
-    tour_next_btn: "Next",
-    tour_finish_btn: "Finish tour",
-    tour_steps: [
-        (
-            "1. Profiles and Live State",
-            "On the left you can see your live display state and every saved profile. Click any entry to inspect or apply it.",
-        ),
-        (
-            "2. Top Action Bar",
-            "At the top right, save your current setup with '+ Save profile', turn off displays, or open Settings.",
-        ),
-        (
-            "3. Profile and Layout Controls",
-            "Up here you can apply the selected profile, overwrite it with your current Windows layout, or trigger quick display modes.",
-        ),
-        (
-            "4. Interactive 2D Stage",
-            "This canvas shows all connected monitors. Drag screens to match their exact Windows coordinates or double-click a disabled screen to enable it.",
-        ),
-        (
-            "5. Display Inspector",
-            "Select any monitor to tweak resolution, refresh rate (Hz), orientation, DPI scale, or set it as your primary display.",
-        ),
-        (
-            "6. Audio and Global Hotkeys",
-            "Down here, bind playback audio devices (plus Communications for Sonar or VoiceMeeter) and assign global keyboard shortcuts.",
-        ),
-    ],
-};
-
-static ONBOARDING_PT: OnboardingCopy = OnboardingCopy {
-    title: "Configuração inicial do DisplayDeck",
-    step_prefix: "Passo",
-    welcome_heading: "Escolha seu idioma",
-    welcome_desc: "Selecione o idioma da interface e do menu na bandeja do sistema.",
-    appearance_heading: "Personalize a aparência",
-    appearance_desc: "Escolha o tema, cor de destaque e tamanho da fonte.",
-    startup_heading: "Inicialização do Windows",
-    startup_desc: "Defina o início com o Windows, a prioridade máxima e a restauração automática de áudio.",
-    ready_heading: "Tudo pronto",
-    ready_desc: "Faça um tour guiado que destaca cada área da interface.",
-    back_btn: "Voltar",
-    next_btn: "Próximo",
-    start_tour_btn: "Iniciar tour guiado",
-    skip_tour_btn: "Começar sem tour",
-    tour_prev_btn: "Anterior",
-    tour_next_btn: "Próximo",
-    tour_finish_btn: "Concluir tour",
-    tour_steps: [
-        (
-            "1. Perfis e estado ao vivo",
-            "Aqui à esquerda você vê o estado atual das telas e todos os perfis salvos.",
-        ),
-        (
-            "2. Barra superior",
-            "Acima à direita você salva um novo perfil, desliga monitores ou abre Ajustes.",
-        ),
-        (
-            "3. Ações do perfil",
-            "Aqui em cima você aplica o perfil selecionado, captura o layout atual ou usa modos rápidos.",
-        ),
-        (
-            "4. Palco visual 2D",
-            "Arraste os monitores neste palco para alinhar suas posições no Windows ou dê clique duplo em uma tela desligada.",
-        ),
-        (
-            "5. Inspetor de tela",
-            "Selecione um monitor para ajustar resolução, frequência (Hz), orientação, escala DPI ou defini-lo como principal.",
-        ),
-        (
-            "6. Áudio e atalhos",
-            "Abaixo você vincula os dispositivos de áudio (e Comunicações) e define atalhos globais.",
-        ),
-    ],
-};
-
-static ONBOARDING_FR: OnboardingCopy = OnboardingCopy {
-    title: "Configuration initiale de DisplayDeck",
-    step_prefix: "Étape",
-    welcome_heading: "Choisissez votre langue",
-    welcome_desc: "Sélectionnez la langue de l'interface et du menu de la zone de notification.",
-    appearance_heading: "Personnalisez l'apparence",
-    appearance_desc: "Choisissez le thème, la couleur d'accentuation et la taille de police.",
-    startup_heading: "Démarrage Windows",
-    startup_desc: "Définissez le lancement automatique, la priorité maximale et la restauration audio.",
-    ready_heading: "Tout est prêt",
-    ready_desc: "Suivez une visite guidée qui met en valeur chaque zone de l'interface.",
-    back_btn: "Retour",
-    next_btn: "Suivant",
-    start_tour_btn: "Démarrer la visite",
-    skip_tour_btn: "Commencer sans visite",
-    tour_prev_btn: "Précédent",
-    tour_next_btn: "Suivant",
-    tour_finish_btn: "Terminer",
-    tour_steps: [
-        (
-            "1. Profils et état en direct",
-            "À gauche se trouvent l'état actuel de vos écrans et tous vos profils enregistrés.",
-        ),
-        (
-            "2. Barre supérieure",
-            "En haut à droite, enregistrez un profil, éteignez les écrans ou ouvrez les Paramètres.",
-        ),
-        (
-            "3. Commandes du profil",
-            "Ici en haut, appliquez le profil choisi ou capturez votre disposition Windows actuelle.",
-        ),
-        (
-            "4. Scène visuelle 2D",
-            "Faites glisser vos écrans pour aligner leur position exacte sous Windows.",
-        ),
-        (
-            "5. Inspecteur d'écran",
-            "Modifiez résolution, fréquence (Hz), orientation, échelle DPI ou l'écran principal.",
-        ),
-        (
-            "6. Audio et raccourcis",
-            "En bas, associez vos sorties audio et définissez vos raccourcis globaux.",
-        ),
-    ],
-};
-
-static ONBOARDING_DE: OnboardingCopy = OnboardingCopy {
-    title: "DisplayDeck Ersteinrichtung",
-    step_prefix: "Schritt",
-    welcome_heading: "Sprache wählen",
-    welcome_desc: "Wählen Sie die Sprache für Oberfläche und Infobereich.",
-    appearance_heading: "Darstellung anpassen",
-    appearance_desc: "Wählen Sie Design, Akzentfarbe und Schriftgröße.",
-    startup_heading: "Windows-Start",
-    startup_desc: "Legen Sie Autostart, höchste Priorität und Audio-Wiederherstellung fest.",
-    ready_heading: "Alles bereit",
-    ready_desc: "Starten Sie eine geführte Tour, die jeden Bereich hervorhebt.",
-    back_btn: "Zurück",
-    next_btn: "Weiter",
-    start_tour_btn: "Tour starten",
-    skip_tour_btn: "Ohne Tour starten",
-    tour_prev_btn: "Zurück",
-    tour_next_btn: "Weiter",
-    tour_finish_btn: "Beenden",
-    tour_steps: [
-        (
-            "1. Profile und Live-Status",
-            "Hier links sehen Sie den aktuellen Monitorstatus und Ihre gespeicherten Profile.",
-        ),
-        (
-            "2. Obere Aktionsleiste",
-            "Oben rechts speichern Sie Profile, schalten Monitore aus oder öffnen Einstellungen.",
-        ),
-        (
-            "3. Profilaktionen",
-            "Hier oben wenden Sie das gewählte Profil an oder übernehmen das aktuelle Windows-Layout.",
-        ),
-        (
-            "4. Interaktive 2D-Bühne",
-            "Ziehen Sie Monitore auf dieser Fläche, um ihre exakte Windows-Position festzulegen.",
-        ),
-        (
-            "5. Monitor-Inspektor",
-            "Passen Sie Auflösung, Bildwiederholrate (Hz), Ausrichtung und DPI-Skalierung an.",
-        ),
-        (
-            "6. Audio und Hotkeys",
-            "Unten verknüpfen Sie Audiogeräte und globale Tastenkürzel.",
-        ),
-    ],
-};
-
-static ONBOARDING_IT: OnboardingCopy = OnboardingCopy {
-    title: "Configurazione iniziale di DisplayDeck",
-    step_prefix: "Passo",
-    welcome_heading: "Scegli la lingua",
-    welcome_desc: "Seleziona la lingua per l'interfaccia e il menu nell'area di notifica.",
-    appearance_heading: "Personalizza l'aspetto",
-    appearance_desc: "Scegli tema, colore principale e dimensione del carattere.",
-    startup_heading: "Avvio con Windows",
-    startup_desc: "Imposta avvio automatico, massima priorità e ripristino audio.",
-    ready_heading: "Tutto pronto",
-    ready_desc: "Fai un tour guidato che evidenzia ogni area di DisplayDeck.",
-    back_btn: "Indietro",
-    next_btn: "Avanti",
-    start_tour_btn: "Inizia tour",
-    skip_tour_btn: "Inizia senza tour",
-    tour_prev_btn: "Precedente",
-    tour_next_btn: "Avanti",
-    tour_finish_btn: "Fine",
-    tour_steps: [
-        (
-            "1. Profili e stato dal vivo",
-            "Qui a sinistra vedi lo stato attuale degli schermi e i profili salvati.",
-        ),
-        (
-            "2. Barra superiore",
-            "In alto a destra salvi profili, spegni gli schermi o apri le Impostazioni.",
-        ),
-        (
-            "3. Azioni del profilo",
-            "Qui sopra applichi il profilo selezionato o catturi il layout attuale di Windows.",
-        ),
-        (
-            "4. Area visiva 2D",
-            "Trascina i monitor in questa area per allineare la posizione esatta su Windows.",
-        ),
-        (
-            "5. Ispettore schermo",
-            "Modifica risoluzione, frequenza (Hz), orientamento, scala DPI o schermo principale.",
-        ),
-        (
-            "6. Audio e scorciatoie",
-            "Qui sotto colleghi i dispositivi audio e assegni scorciatoie globali.",
-        ),
-    ],
-};
-
-pub fn onboarding_copy(lang: Language) -> &'static OnboardingCopy {
-    match lang {
-        Language::Es => &ONBOARDING_ES,
-        Language::Pt => &ONBOARDING_PT,
-        Language::Fr => &ONBOARDING_FR,
-        Language::De => &ONBOARDING_DE,
-        Language::It => &ONBOARDING_IT,
-        _ => &ONBOARDING_EN,
+        Language::Ca => &extra_langs::CA,
+        Language::Lt => &extra_langs::LT,
+        Language::Lv => &extra_langs::LV,
+        Language::Et => &extra_langs::ET,
+        Language::Ms => &extra_langs::MS,
+        Language::Tl => &extra_langs::TL,
     }
 }
 
@@ -6539,52 +6301,39 @@ mod tests {
         assert_eq!(resolve_language("id"), Language::Id);
         assert_eq!(resolve_language("ja"), Language::Ja);
         assert_eq!(resolve_language("zh"), Language::Zh);
+        assert_eq!(resolve_language("zh-tw"), Language::ZhTw);
         assert_eq!(resolve_language("ko"), Language::Ko);
         assert_eq!(resolve_language("cs"), Language::Cs);
+        assert_eq!(resolve_language("sk"), Language::Sk);
         assert_eq!(resolve_language("ro"), Language::Ro);
         assert_eq!(resolve_language("hu"), Language::Hu);
+        assert_eq!(resolve_language("hr"), Language::Hr);
+        assert_eq!(resolve_language("sr"), Language::Sr);
+        assert_eq!(resolve_language("sl"), Language::Sl);
+        assert_eq!(resolve_language("bg"), Language::Bg);
         assert_eq!(resolve_language("el"), Language::El);
         assert_eq!(resolve_language("vi"), Language::Vi);
         assert_eq!(resolve_language("nb"), Language::Nb);
         assert_eq!(resolve_language("da"), Language::Da);
         assert_eq!(resolve_language("fi"), Language::Fi);
+        assert_eq!(resolve_language("ca"), Language::Ca);
+        assert_eq!(resolve_language("lt"), Language::Lt);
+        assert_eq!(resolve_language("lv"), Language::Lv);
+        assert_eq!(resolve_language("et"), Language::Et);
+        assert_eq!(resolve_language("ms"), Language::Ms);
+        assert_eq!(resolve_language("tl"), Language::Tl);
         let auto = resolve_language("auto");
-        assert!(matches!(
-            auto,
-            Language::Es
-                | Language::En
-                | Language::Pt
-                | Language::Fr
-                | Language::De
-                | Language::It
-                | Language::Nl
-                | Language::Pl
-                | Language::Ru
-                | Language::Uk
-                | Language::Tr
-                | Language::Sv
-                | Language::Id
-                | Language::Ja
-                | Language::Zh
-                | Language::Ko
-                | Language::Cs
-                | Language::Ro
-                | Language::Hu
-                | Language::El
-                | Language::Vi
-                | Language::Nb
-                | Language::Da
-                | Language::Fi
-        ));
+        assert!(!tr(auto).save_profile_btn.is_empty());
     }
 
     #[test]
-    fn all_languages_have_non_empty_core_strings() {
+    fn all_languages_have_non_empty_core_strings_and_onboarding() {
         for &(code, _) in LANGUAGE_CHOICES {
             if code == "auto" {
                 continue;
             }
-            let s = tr(resolve_language(code));
+            let lang = resolve_language(code);
+            let s = tr(lang);
             assert!(!s.save_profile_btn.is_empty());
             assert!(!s.current_state.is_empty());
             assert!(!s.changes_confirmed.is_empty());
@@ -6592,6 +6341,14 @@ mod tests {
             assert!(!s.tab_startup.is_empty());
             assert!(!s.surface_preset_label.is_empty());
             assert!(!s.tray_open.is_empty());
+
+            let ob = onboarding_copy(lang);
+            assert!(!ob.title.is_empty());
+            assert!(!ob.start_tour_btn.is_empty());
+            for (heading, body) in ob.tour_steps {
+                assert!(!heading.is_empty());
+                assert!(!body.is_empty());
+            }
         }
     }
 }
