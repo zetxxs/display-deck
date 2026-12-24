@@ -323,6 +323,117 @@ fn main() -> eframe::Result<()> {
     let shared_profiles = Arc::new(Mutex::new(profiles.clone()));
     let last_applied_profile_id = Arc::new(Mutex::new(settings.last_applied_profile_id.clone()));
     let window_visible = Arc::new(AtomicBool::new(!start_minimized));
+    let (event_tx, event_rx) = unbounded::<AppEvent>();
+
+    if !wait_relaunch && !is_first_run {
+        let profs_st = Arc::clone(&shared_profiles);
+        let sets_st = Arc::clone(&shared_settings);
+        let last_st = Arc::clone(&last_applied_profile_id);
+        let vis_st = Arc::clone(&window_visible);
+        let tx_st = event_tx.clone();
+        std::thread::spawn(move || {
+            unsafe {
+                use windows::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+                };
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            }
+
+            let sets = sets_st.lock().unwrap().clone();
+            let profs = profs_st.lock().unwrap().clone();
+
+            let mut applied_startup_profile: Option<DisplayProfile> = None;
+            if let Some(p) = profile::resolve_startup_profile(&sets, &profs) {
+                match display::apply_profile(p) {
+                    Ok(()) => {
+                        logger::info(&format!("Startup applied profile '{}'", p.name));
+                        record_last_applied_profile(&last_st, &sets_st, &p.id);
+                        if let Err(e) = audio::apply_profile_audio(
+                            p.audio_device_id.as_deref(),
+                            p.audio_comm_device_id.as_deref(),
+                        ) {
+                            logger::error(&format!("Startup audio switch failed: {e}"));
+                        }
+                        if vis_st.load(Ordering::Relaxed) {
+                            let _ = tx_st.send(AppEvent::DisplayTopologyChanged);
+                        }
+                        applied_startup_profile = Some(p.clone());
+                    }
+                    Err(e) => {
+                        logger::error(&format!("Startup apply '{}' failed: {e}", p.name));
+                    }
+                }
+            }
+
+            let audio_target_data: Option<(String, Option<String>, Option<String>)> =
+                if sets.enforce_profile_audio_on_startup {
+                    let has_audio = |p: &DisplayProfile| {
+                        p.audio_device_id.as_deref().is_some_and(|s| !s.is_empty())
+                            || p.audio_comm_device_id
+                                .as_deref()
+                                .is_some_and(|s| !s.is_empty())
+                    };
+                    applied_startup_profile
+                        .as_ref()
+                        .filter(|p| has_audio(p))
+                        .or_else(|| {
+                            sets.last_applied_profile_id.as_deref().and_then(|id| {
+                                profs.iter().find(|p| p.id == id && has_audio(p))
+                            })
+                        })
+                        .or_else(|| {
+                            display::capture_current_config().ok().and_then(|cfg| {
+                                profile::match_profile_by_live_monitors(&cfg.monitors, &profs)
+                                    .filter(|p| has_audio(p))
+                            })
+                        })
+                        .map(|p| {
+                            (
+                                p.name.clone(),
+                                p.audio_device_id.clone(),
+                                p.audio_comm_device_id.clone(),
+                            )
+                        })
+                } else {
+                    None
+                };
+
+            drop(applied_startup_profile);
+            drop(profs);
+            drop(sets);
+
+            unsafe {
+                use windows::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL,
+                };
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+            }
+
+            if let Some((target_name, target_def, target_comm)) = audio_target_data {
+                for delay_ms in [0u64, 1500, 4000] {
+                    if delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                    }
+                    match audio::ensure_profile_audio(
+                        target_def.as_deref(),
+                        target_comm.as_deref(),
+                    ) {
+                        Ok(true) => logger::info(&format!(
+                            "Startup audio enforced for profile '{target_name}'"
+                        )),
+                        Ok(false) => {}
+                        Err(e) => logger::error(&format!(
+                            "Startup audio enforcement failed for '{target_name}': {e}"
+                        )),
+                    }
+                }
+            }
+
+            if !vis_st.load(Ordering::Relaxed) {
+                trim_process_memory();
+            }
+        });
+    }
 
     let mut hotkey_manager = HotkeyManager::new().ok();
     if let Some(hm) = &mut hotkey_manager {
@@ -331,8 +442,6 @@ fn main() -> eframe::Result<()> {
 
     let tray_lang = i18n::resolve_language(&settings.language);
     let tray_manager = TrayManager::new(&profiles, tray_lang).ok();
-
-    let (event_tx, event_rx) = unbounded::<AppEvent>();
     let (rgba, w, h) = tray::generate_icon_rgba();
     let icon = IconData {
         rgba,
@@ -388,110 +497,6 @@ fn main() -> eframe::Result<()> {
             let settings_bg = Arc::clone(&settings_for_bg);
             let last_bg = Arc::clone(&last_id_for_bg);
             let vis_bg = Arc::clone(&visible_for_bg);
-
-            if !wait_relaunch {
-                let profs_st = Arc::clone(&shared_for_bg);
-                let sets_st = Arc::clone(&settings_for_bg);
-                let last_st = Arc::clone(&last_id_for_bg);
-                let vis_st = Arc::clone(&visible_for_bg);
-                let tx_st = event_tx.clone();
-                let ctx_st = cc.egui_ctx.clone();
-                std::thread::spawn(move || {
-                    if start_minimized {
-                        std::thread::sleep(Duration::from_millis(800));
-                    }
-                    let sets = sets_st.lock().unwrap().clone();
-                    let profs = profs_st.lock().unwrap().clone();
-
-                    let mut applied_startup_profile: Option<DisplayProfile> = None;
-                    if let Some(p) = profile::resolve_startup_profile(&sets, &profs) {
-                        match display::apply_profile(p) {
-                            Ok(()) => {
-                                logger::info(&format!("Startup applied profile '{}'", p.name));
-                                record_last_applied_profile(&last_st, &sets_st, &p.id);
-                                if let Err(e) = audio::apply_profile_audio(
-                                    p.audio_device_id.as_deref(),
-                                    p.audio_comm_device_id.as_deref(),
-                                ) {
-                                    logger::error(&format!("Startup audio switch failed: {e}"));
-                                }
-                                if vis_st.load(Ordering::Relaxed) {
-                                    let _ = tx_st.send(AppEvent::DisplayTopologyChanged);
-                                    ctx_st.request_repaint();
-                                }
-                                applied_startup_profile = Some(p.clone());
-                            }
-                            Err(e) => {
-                                logger::error(&format!("Startup apply '{}' failed: {e}", p.name));
-                            }
-                        }
-                    }
-
-                    let audio_target_data: Option<(String, Option<String>, Option<String>)> =
-                        if sets.enforce_profile_audio_on_startup {
-                            let has_audio = |p: &DisplayProfile| {
-                                p.audio_device_id.as_deref().is_some_and(|s| !s.is_empty())
-                                    || p.audio_comm_device_id
-                                        .as_deref()
-                                        .is_some_and(|s| !s.is_empty())
-                            };
-                            applied_startup_profile
-                                .as_ref()
-                                .filter(|p| has_audio(p))
-                                .or_else(|| {
-                                    sets.last_applied_profile_id.as_deref().and_then(|id| {
-                                        profs.iter().find(|p| p.id == id && has_audio(p))
-                                    })
-                                })
-                                .or_else(|| {
-                                    display::capture_current_config().ok().and_then(|cfg| {
-                                        profile::match_profile_by_live_monitors(
-                                            &cfg.monitors,
-                                            &profs,
-                                        )
-                                        .filter(|p| has_audio(p))
-                                    })
-                                })
-                                .map(|p| {
-                                    (
-                                        p.name.clone(),
-                                        p.audio_device_id.clone(),
-                                        p.audio_comm_device_id.clone(),
-                                    )
-                                })
-                        } else {
-                            None
-                        };
-
-                    drop(applied_startup_profile);
-                    drop(profs);
-                    drop(sets);
-
-                    if let Some((target_name, target_def, target_comm)) = audio_target_data {
-                        for delay_secs in [0u64, 2, 5] {
-                            if delay_secs > 0 {
-                                std::thread::sleep(Duration::from_secs(delay_secs));
-                            }
-                            match audio::ensure_profile_audio(
-                                target_def.as_deref(),
-                                target_comm.as_deref(),
-                            ) {
-                                Ok(true) => logger::info(&format!(
-                                    "Startup audio enforced for profile '{target_name}'"
-                                )),
-                                Ok(false) => {}
-                                Err(e) => logger::error(&format!(
-                                    "Startup audio enforcement failed for '{target_name}': {e}"
-                                )),
-                            }
-                        }
-                    }
-
-                    if !vis_st.load(Ordering::Relaxed) {
-                        trim_process_memory();
-                    }
-                });
-            }
 
             {
                 let vis_wake = Arc::clone(&visible_for_bg);
@@ -700,6 +705,7 @@ fn main() -> eframe::Result<()> {
                 event_rx,
                 visible_for_ui,
                 last_id_for_ui,
+                is_first_run,
             );
             if start_minimized {
                 trim_process_memory();

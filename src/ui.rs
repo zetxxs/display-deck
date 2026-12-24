@@ -7,7 +7,7 @@ use crate::hotkeys::HotkeyManager;
 use crate::i18n::{self, Language, Strings, LANGUAGE_CHOICES};
 use crate::icons;
 use crate::profile::{
-    self, AppSettings, CloseBehavior, DisplayProfile, HotkeyBinding, MonitorSummary,
+    self, AppSettings, CloseBehavior, DisplayProfile, FontSizeScale, HotkeyBinding, MonitorSummary,
     StartupProfileMode, SurfacePreset, UiDensity, UiRadius, UpdateCheckFrequency,
 };
 use crate::tray::TrayManager;
@@ -381,6 +381,10 @@ pub struct DisplayDeckApp {
     settings_tab: SettingsTab,
     show_close_modal: bool,
     remember_close_choice: bool,
+    show_onboarding_modal: bool,
+    onboarding_step: usize,
+    tour_step: Option<usize>,
+    show_reset_confirm_modal: bool,
     hotkey_modal_target: Option<HotkeyTarget>,
     hotkey_draft: HotkeyBinding,
     hotkey_listening: bool,
@@ -402,6 +406,7 @@ impl DisplayDeckApp {
         event_rx: Receiver<AppEvent>,
         window_visible: Arc<AtomicBool>,
         last_applied_profile_id: Arc<Mutex<Option<String>>>,
+        is_first_run: bool,
     ) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let settings = shared_settings.lock().unwrap().clone();
@@ -480,6 +485,10 @@ impl DisplayDeckApp {
             settings_tab: SettingsTab::General,
             show_close_modal: false,
             remember_close_choice: false,
+            show_onboarding_modal: is_first_run,
+            onboarding_step: 0,
+            tour_step: None,
+            show_reset_confirm_modal: false,
             hotkey_modal_target: None,
             hotkey_draft: HotkeyBinding {
                 ctrl: true,
@@ -1286,8 +1295,20 @@ impl eframe::App for DisplayDeckApp {
                 }
             });
 
-        if self.show_settings_modal && self.hotkey_modal_target.is_none() {
+        if self.show_settings_modal
+            && self.hotkey_modal_target.is_none()
+            && !self.show_reset_confirm_modal
+        {
             self.render_settings_modal(ctx);
+        }
+        if self.show_reset_confirm_modal {
+            self.render_reset_confirm_modal(ctx);
+        }
+        if self.show_onboarding_modal {
+            self.render_onboarding_modal(ctx);
+        }
+        if self.tour_step.is_some() && !self.show_settings_modal && !self.show_onboarding_modal {
+            self.render_tour_overlay(ctx);
         }
         if self.hotkey_modal_target.is_some() {
             self.render_hotkey_modal(ctx);
@@ -3193,8 +3214,12 @@ impl DisplayDeckApp {
 
         let screen = ctx.screen_rect();
         let modal_w = 700.0_f32.min((screen.width() - 32.0).max(520.0));
-        let modal_h = 510.0_f32.min((screen.height() - 32.0).max(400.0));
+        let modal_h = 510.0_f32.min((screen.height() - 60.0).max(400.0));
         let rail_w = 176.0_f32;
+        let default_pos = Pos2::new(
+            ((screen.width() - modal_w) * 0.5).max(16.0),
+            ((screen.height() - modal_h) * 0.5).max(48.0),
+        );
 
         let mut language_changed = false;
         let mut auto_check_updates_tab = false;
@@ -3203,7 +3228,8 @@ impl DisplayDeckApp {
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .movable(true)
+            .default_pos(default_pos)
             .fixed_size(Vec2::new(modal_w, modal_h))
             .frame(
                 egui::Frame::new()
@@ -3566,6 +3592,42 @@ impl DisplayDeckApp {
                                                             Err(e) => self.show_toast(e, true),
                                                         }
                                                     }
+                                                }
+                                            });
+
+                                            settings_divider(ui, &pal);
+
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                                                let tour_btn = ui.add(
+                                                    egui::Button::new(RichText::new(s.retake_tour_btn).size(12.0))
+                                                        .fill(pal.bg_elevated)
+                                                        .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                        .min_size(Vec2::new(0.0, 28.0)),
+                                                );
+                                                if tour_btn.hovered() {
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                if tour_btn.clicked() {
+                                                    self.show_settings_modal = false;
+                                                    self.tour_step = Some(0);
+                                                }
+
+                                                let reset_btn = ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new(s.reset_app_btn)
+                                                            .size(12.0)
+                                                            .color(pal.danger),
+                                                    )
+                                                    .fill(pal.bg_elevated)
+                                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                    .min_size(Vec2::new(0.0, 28.0)),
+                                                );
+                                                if reset_btn.hovered() {
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                if reset_btn.clicked() {
+                                                    self.show_reset_confirm_modal = true;
                                                 }
                                             });
 
@@ -4155,6 +4217,26 @@ impl DisplayDeckApp {
                                                         settings_changed = true;
                                                     }
                                                 });
+
+                                                settings_divider(ui, &pal);
+
+                                                settings_stacked_row(ui, &pal, s.font_size_label, None, |ui| {
+                                                    let mut fs = self.settings.font_size_scale;
+                                                    if segmented_control(
+                                                        ui,
+                                                        &pal,
+                                                        &mut fs,
+                                                        &[
+                                                            (FontSizeScale::Small, s.font_small),
+                                                            (FontSizeScale::Normal, s.font_normal),
+                                                            (FontSizeScale::Large, s.font_large),
+                                                            (FontSizeScale::ExtraLarge, s.font_xlarge),
+                                                        ],
+                                                    ) {
+                                                        self.settings.font_size_scale = fs;
+                                                        settings_changed = true;
+                                                    }
+                                                });
                                             });
 
                                             ui.add_space(10.0);
@@ -4180,6 +4262,7 @@ impl DisplayDeckApp {
                                                     self.settings.accent_color = "orange".to_string();
                                                     self.settings.ui_radius = UiRadius::Balanced;
                                                     self.settings.ui_density = UiDensity::Normal;
+                                                    self.settings.font_size_scale = FontSizeScale::Normal;
                                                     settings_changed = true;
                                                 }
                                             });
@@ -4841,6 +4924,585 @@ impl DisplayDeckApp {
             ctx.move_to_top(win_resp.response.layer_id);
         }
     }
+
+    fn render_reset_confirm_modal(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.show_reset_confirm_modal = false;
+            return;
+        }
+
+        let pal = self.palette;
+        let s = self.s();
+        if dim_backdrop(ctx, "reset_confirm_backdrop") {
+            self.show_reset_confirm_modal = false;
+            return;
+        }
+
+        if let Some(win_resp) = egui::Window::new("reset_confirm_modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(430.0, 195.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.bg_chrome)
+                    .stroke(Stroke::new(1.2_f32, pal.danger))
+                    .corner_radius(CornerRadius::same(pal.radius_panel.saturating_add(2)))
+                    .inner_margin(20.0),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(s.reset_confirm_title)
+                            .size(16.0)
+                            .strong()
+                            .color(pal.ink_primary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let close_btn = ui.add(
+                            egui::Button::image(icons::svg_icon(
+                                icons::URI_CLOSE,
+                                icons::CLOSE_SVG,
+                                14.0,
+                                Some(pal.ink_secondary),
+                            ))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .min_size(Vec2::splat(26.0)),
+                        );
+                        if close_btn.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if close_btn.clicked() {
+                            self.show_reset_confirm_modal = false;
+                        }
+                    });
+                });
+
+                ui.add_space(6.0);
+                settings_divider(ui, &pal);
+                ui.add_space(8.0);
+
+                ui.label(
+                    RichText::new(s.reset_confirm_desc)
+                        .size(13.0)
+                        .color(pal.ink_secondary),
+                );
+
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    let confirm_btn = ui.add(
+                        egui::Button::new(
+                            RichText::new(s.reset_confirm_action)
+                                .color(contrast_text_on(pal.danger))
+                                .strong(),
+                        )
+                        .fill(pal.danger)
+                        .min_size(Vec2::new(0.0, 30.0)),
+                    );
+                    if confirm_btn.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if confirm_btn.clicked() {
+                        let _ = autostart::set_enabled(false);
+                        match profile::factory_reset_all_data() {
+                            Ok(()) => {
+                                self.shared_profiles.lock().unwrap().clear();
+                                *self.last_applied_profile_id.lock().unwrap() = None;
+                                self.settings = AppSettings::default();
+                                *self.shared_settings.lock().unwrap() = self.settings.clone();
+                                let _ = profile::save_settings(&self.settings);
+                                self.palette = Palette::from_settings(&self.settings);
+                                apply_palette_theme(ctx, &self.palette, &self.settings);
+                                setup_fonts(ctx, self.lang());
+                                self.selection = ViewSelection::LiveState;
+                                self.load_working_from_selection();
+                                self.sync_hotkeys_and_tray();
+                                self.show_reset_confirm_modal = false;
+                                self.show_settings_modal = false;
+                                self.tour_step = None;
+                                self.onboarding_step = 0;
+                                self.show_onboarding_modal = true;
+                            }
+                            Err(e) => self.show_toast(e, true),
+                        }
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let cancel_btn = ui.add(
+                            egui::Button::new(RichText::new(s.cancel).size(12.5))
+                                .fill(pal.bg_elevated)
+                                .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                .min_size(Vec2::new(0.0, 30.0)),
+                        );
+                        if cancel_btn.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if cancel_btn.clicked() {
+                            self.show_reset_confirm_modal = false;
+                        }
+                    });
+                });
+            })
+        {
+            ctx.move_to_top(win_resp.response.layer_id);
+        }
+    }
+
+    fn render_onboarding_modal(&mut self, ctx: &egui::Context) {
+        let pal = self.palette;
+        let lang = self.lang();
+        let s = self.s();
+        let ob = i18n::onboarding_copy(lang);
+        let _ = dim_backdrop(ctx, "onboarding_backdrop");
+
+        let screen = ctx.screen_rect();
+        let modal_w = 560.0_f32.min((screen.width() - 32.0).max(440.0));
+        let modal_h = 410.0_f32.min((screen.height() - 60.0).max(340.0));
+
+        let mut settings_changed = false;
+        let mut language_changed = false;
+
+        if let Some(win_resp) = egui::Window::new("onboarding_modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(modal_w, modal_h))
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.bg_chrome)
+                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                    .corner_radius(CornerRadius::same(pal.radius_panel.saturating_add(2)))
+                    .inner_margin(22.0),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(icons::svg_icon(icons::URI_LOGO, icons::LOGO_SVG, 20.0, None));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(ob.title)
+                            .size(16.0)
+                            .strong()
+                            .color(pal.ink_primary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{} {} / 4", ob.step_prefix, self.onboarding_step + 1))
+                                .monospace()
+                                .size(11.5)
+                                .color(pal.accent),
+                        );
+                    });
+                });
+
+                ui.add_space(8.0);
+                settings_divider(ui, &pal);
+                ui.add_space(10.0);
+
+                match self.onboarding_step {
+                    0 => {
+                        ui.label(
+                            RichText::new(ob.welcome_heading)
+                                .size(16.5)
+                                .strong()
+                                .color(pal.ink_primary),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(ob.welcome_desc)
+                                .size(12.5)
+                                .color(pal.ink_secondary),
+                        );
+                        ui.add_space(16.0);
+
+                        settings_group(ui, &pal, s.language_label.trim_end_matches(':'), |ui| {
+                            let current_lang_label = if self.settings.language == "auto" {
+                                s.language_auto
+                            } else {
+                                LANGUAGE_CHOICES
+                                    .iter()
+                                    .find(|(code, _)| *code == self.settings.language)
+                                    .map(|(_, label)| *label)
+                                    .unwrap_or(s.language_auto)
+                            };
+                            egui::ComboBox::from_id_salt("onboarding_lang_combo")
+                                .selected_text(current_lang_label)
+                                .width(ui.available_width())
+                                .show_ui(ui, |ui| {
+                                    for &(code, label) in LANGUAGE_CHOICES {
+                                        let display_label = if code == "auto" {
+                                            s.language_auto
+                                        } else {
+                                            label
+                                        };
+                                        let is_sel = self.settings.language == code;
+                                        if ui.selectable_label(is_sel, display_label).clicked() && !is_sel {
+                                            self.settings.language = code.to_string();
+                                            settings_changed = true;
+                                            language_changed = true;
+                                        }
+                                    }
+                                });
+                        });
+                    }
+                    1 => {
+                        ui.label(
+                            RichText::new(ob.appearance_heading)
+                                .size(16.5)
+                                .strong()
+                                .color(pal.ink_primary),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(ob.appearance_desc)
+                                .size(12.5)
+                                .color(pal.ink_secondary),
+                        );
+                        ui.add_space(12.0);
+
+                        settings_group(ui, &pal, s.theme_label.trim_end_matches(':'), |ui| {
+                            #[derive(Clone, Copy, PartialEq, Eq)]
+                            enum ObTheme {
+                                System,
+                                Dark,
+                                Light,
+                            }
+                            let mut mode = if self.settings.follow_system_theme {
+                                ObTheme::System
+                            } else if self.settings.light_mode {
+                                ObTheme::Light
+                            } else {
+                                ObTheme::Dark
+                            };
+                            if segmented_control(
+                                ui,
+                                &pal,
+                                &mut mode,
+                                &[
+                                    (ObTheme::System, s.theme_system),
+                                    (ObTheme::Dark, s.theme_dark),
+                                    (ObTheme::Light, s.theme_light),
+                                ],
+                            ) {
+                                match mode {
+                                    ObTheme::System => self.settings.follow_system_theme = true,
+                                    ObTheme::Dark => {
+                                        self.settings.follow_system_theme = false;
+                                        self.settings.light_mode = false;
+                                    }
+                                    ObTheme::Light => {
+                                        self.settings.follow_system_theme = false;
+                                        self.settings.light_mode = true;
+                                    }
+                                }
+                                settings_changed = true;
+                            }
+
+                            settings_divider(ui, &pal);
+
+                            settings_stacked_row(ui, &pal, s.font_size_label, None, |ui| {
+                                let mut fs = self.settings.font_size_scale;
+                                if segmented_control(
+                                    ui,
+                                    &pal,
+                                    &mut fs,
+                                    &[
+                                        (FontSizeScale::Small, s.font_small),
+                                        (FontSizeScale::Normal, s.font_normal),
+                                        (FontSizeScale::Large, s.font_large),
+                                        (FontSizeScale::ExtraLarge, s.font_xlarge),
+                                    ],
+                                ) {
+                                    self.settings.font_size_scale = fs;
+                                    settings_changed = true;
+                                }
+                            });
+                        });
+                    }
+                    2 => {
+                        ui.label(
+                            RichText::new(ob.startup_heading)
+                                .size(16.5)
+                                .strong()
+                                .color(pal.ink_primary),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(ob.startup_desc)
+                                .size(12.5)
+                                .color(pal.ink_secondary),
+                        );
+                        ui.add_space(12.0);
+
+                        settings_group(ui, &pal, s.settings_section_startup, |ui| {
+                            let mut start_win = self.settings.start_with_windows;
+                            settings_row(ui, &pal, s.start_with_windows, None, |ui| {
+                                if toggle_switch(ui, &pal, &mut start_win).changed() {
+                                    match autostart::set_enabled(start_win) {
+                                        Ok(()) => {
+                                            self.settings.start_with_windows = start_win;
+                                            settings_changed = true;
+                                        }
+                                        Err(e) => self.show_toast(e, true),
+                                    }
+                                }
+                            });
+
+                            settings_divider(ui, &pal);
+
+                            settings_row(
+                                ui,
+                                &pal,
+                                s.enforce_startup_audio_label,
+                                Some(s.enforce_startup_audio_desc),
+                                |ui| {
+                                    if toggle_switch(
+                                        ui,
+                                        &pal,
+                                        &mut self.settings.enforce_profile_audio_on_startup,
+                                    )
+                                    .changed()
+                                    {
+                                        settings_changed = true;
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    _ => {
+                        ui.label(
+                            RichText::new(ob.ready_heading)
+                                .size(16.5)
+                                .strong()
+                                .color(pal.ink_primary),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(ob.ready_desc)
+                                .size(13.0)
+                                .color(pal.ink_secondary),
+                        );
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            let tour_btn = ui.add(
+                                egui::Button::new(
+                                    RichText::new(ob.start_tour_btn)
+                                        .color(contrast_text_on(pal.accent))
+                                        .strong()
+                                        .size(13.0),
+                                )
+                                .fill(pal.accent)
+                                .min_size(Vec2::new(0.0, 34.0)),
+                            );
+                            if tour_btn.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if tour_btn.clicked() {
+                                let _ = profile::save_settings(&self.settings);
+                                self.show_onboarding_modal = false;
+                                self.tour_step = Some(0);
+                            }
+
+                            let skip_btn = ui.add(
+                                egui::Button::new(RichText::new(ob.skip_tour_btn).size(12.5))
+                                    .fill(pal.bg_elevated)
+                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                    .min_size(Vec2::new(0.0, 34.0)),
+                            );
+                            if skip_btn.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if skip_btn.clicked() {
+                                let _ = profile::save_settings(&self.settings);
+                                self.show_onboarding_modal = false;
+                            }
+                        });
+                    }
+                }
+
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.horizontal(|ui| {
+                        if self.onboarding_step > 0 {
+                            let back_btn = ui.add(
+                                egui::Button::new(RichText::new(ob.back_btn).size(12.5))
+                                    .fill(pal.bg_elevated)
+                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                    .min_size(Vec2::new(0.0, 30.0)),
+                            );
+                            if back_btn.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if back_btn.clicked() {
+                                self.onboarding_step -= 1;
+                            }
+                        }
+
+                        if self.onboarding_step < 3 {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let next_btn = ui.add(
+                                    egui::Button::new(
+                                        RichText::new(ob.next_btn)
+                                            .color(contrast_text_on(pal.accent))
+                                            .strong()
+                                            .size(12.5),
+                                    )
+                                    .fill(pal.accent)
+                                    .min_size(Vec2::new(0.0, 30.0)),
+                                );
+                                if next_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if next_btn.clicked() {
+                                    self.onboarding_step += 1;
+                                }
+                            });
+                        }
+                    });
+                });
+
+                if settings_changed {
+                    self.palette = Palette::from_settings(&self.settings);
+                    apply_palette_theme(ctx, &self.palette, &self.settings);
+                    *self.shared_settings.lock().unwrap() = self.settings.clone();
+                    let _ = profile::save_settings(&self.settings);
+                    if language_changed {
+                        setup_fonts(ctx, self.lang());
+                        self.sync_hotkeys_and_tray();
+                    }
+                }
+            })
+        {
+            ctx.move_to_top(win_resp.response.layer_id);
+        }
+    }
+
+    fn render_tour_overlay(&mut self, ctx: &egui::Context) {
+        let Some(step) = self.tour_step else {
+            return;
+        };
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.tour_step = None;
+            return;
+        }
+
+        let pal = self.palette;
+        let ob = i18n::onboarding_copy(self.lang());
+        let total = ob.tour_steps.len();
+        let idx = step.min(total - 1);
+        let (title, body) = ob.tour_steps[idx];
+
+        if let Some(win_resp) = egui::Window::new("tour_overlay")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(true)
+            .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0))
+            .fixed_size(Vec2::new(470.0, 155.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.bg_chrome)
+                    .stroke(Stroke::new(1.5_f32, pal.accent))
+                    .corner_radius(CornerRadius::same(pal.radius_panel.saturating_add(2)))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: Color32::from_black_alpha(110),
+                    })
+                    .inner_margin(18.0),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .size(14.5)
+                            .strong()
+                            .color(pal.ink_primary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let close_btn = ui.add(
+                            egui::Button::image(icons::svg_icon(
+                                icons::URI_CLOSE,
+                                icons::CLOSE_SVG,
+                                13.0,
+                                Some(pal.ink_secondary),
+                            ))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .min_size(Vec2::splat(24.0)),
+                        );
+                        if close_btn.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if close_btn.clicked() {
+                            self.tour_step = None;
+                        }
+                        ui.label(
+                            RichText::new(format!("{} / {}", idx + 1, total))
+                                .monospace()
+                                .size(11.0)
+                                .color(pal.accent),
+                        );
+                    });
+                });
+
+                ui.add_space(6.0);
+                ui.label(RichText::new(body).size(12.5).color(pal.ink_secondary));
+
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.horizontal(|ui| {
+                        if idx > 0 {
+                            let prev_btn = ui.add(
+                                egui::Button::new(RichText::new(ob.tour_prev_btn).size(12.0))
+                                    .fill(pal.bg_elevated)
+                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                    .min_size(Vec2::new(0.0, 28.0)),
+                            );
+                            if prev_btn.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if prev_btn.clicked() {
+                                self.tour_step = Some(idx - 1);
+                            }
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let is_last = idx + 1 >= total;
+                            let next_label = if is_last {
+                                ob.tour_finish_btn
+                            } else {
+                                ob.tour_next_btn
+                            };
+                            let next_btn = ui.add(
+                                egui::Button::new(
+                                    RichText::new(next_label)
+                                        .color(contrast_text_on(pal.accent))
+                                        .strong()
+                                        .size(12.0),
+                                )
+                                .fill(pal.accent)
+                                .min_size(Vec2::new(0.0, 28.0)),
+                            );
+                            if next_btn.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if next_btn.clicked() {
+                                if is_last {
+                                    self.tour_step = None;
+                                } else {
+                                    self.tour_step = Some(idx + 1);
+                                }
+                            }
+                        });
+                    });
+                });
+            })
+        {
+            ctx.move_to_top(win_resp.response.layer_id);
+        }
+    }
 }
 
 const WIN_VK_MAP: &[(i32, &str)] = &[
@@ -5311,15 +5973,19 @@ fn render_theme_preview_tile(
 
 fn dim_backdrop(ctx: &egui::Context, id: &str) -> bool {
     let screen = ctx.screen_rect();
+    let backdrop_rect = Rect::from_min_max(
+        Pos2::new(screen.left(), (screen.top() + 44.0).min(screen.bottom())),
+        screen.max,
+    );
     let mut clicked = false;
     egui::Area::new(egui::Id::new(id))
         .order(egui::Order::Middle)
-        .fixed_pos(screen.min)
+        .fixed_pos(backdrop_rect.min)
         .show(ctx, |ui| {
-            let resp = ui.allocate_rect(screen, Sense::click());
+            let resp = ui.allocate_rect(backdrop_rect, Sense::click());
             clicked = resp.clicked();
             ui.painter().rect_filled(
-                screen,
+                backdrop_rect,
                 CornerRadius::ZERO,
                 Color32::from_rgba_unmultiplied(9, 9, 11, 175),
             );
@@ -5581,11 +6247,12 @@ fn apply_palette_theme(ctx: &egui::Context, pal: &Palette, settings: &AppSetting
     visuals.window_corner_radius = CornerRadius::same(pal.radius_panel.saturating_add(2));
     ctx.set_visuals(visuals);
 
-    let zoom = match settings.ui_density {
+    let density_zoom = match settings.ui_density {
         UiDensity::Compact => 0.94,
         UiDensity::Normal => 1.0,
         UiDensity::Comfortable => 1.08,
     };
+    let zoom = (density_zoom * settings.font_size_scale.factor()).clamp(0.85, 1.45);
     ctx.set_zoom_factor(zoom);
 }
 

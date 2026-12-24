@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0] - 2026-12-24
+
+### Added
+- **High-Priority Windows Logon Startup**: Registered autostart via Windows Task Scheduler (`ONLOGON`) with registry fallback and launched the startup profile & audio switch immediately at process start (`0ms` delay, `THREAD_PRIORITY_ABOVE_NORMAL`) before UI/tray initialization.
+- **Font Size Scaling (Accessibility)**: Added **Small**, **Normal**, **Large**, and **Extra large** font scaling in **Settings → Appearance** (scaling the entire interface proportionally for low-vision accessibility).
+- **First-Run Onboarding Wizard & Guided Tour**: First-time launches open an interactive 4-step setup wizard (language, theme & font size, Windows startup & audio, plus optional 5-step guided tour).
+- **Retake Tour & Full Factory Reset**: Added **Retake tour** and **Reset from scratch** (with destructive confirmation warning that all profiles and settings will be erased) in **Settings → General**.
+
+### Changed
+- **Movable Settings & Main Window**: Settings is now freely draggable, and the modal backdrop starts below the custom titlebar so the main DisplayDeck window can still be moved, minimized, or maximized while Settings is open.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

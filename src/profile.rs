@@ -61,6 +61,27 @@ pub enum UiDensity {
     Comfortable,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FontSizeScale {
+    Small,
+    #[default]
+    Normal,
+    Large,
+    ExtraLarge,
+}
+
+impl FontSizeScale {
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Small => 0.90,
+            Self::Normal => 1.00,
+            Self::Large => 1.15,
+            Self::ExtraLarge => 1.30,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
     #[serde(default)]
@@ -93,6 +114,8 @@ pub struct AppSettings {
     pub ui_radius: UiRadius,
     #[serde(default)]
     pub ui_density: UiDensity,
+    #[serde(default)]
+    pub font_size_scale: FontSizeScale,
     #[serde(default)]
     pub next_profile_hotkey: Option<HotkeyBinding>,
     #[serde(default)]
@@ -139,6 +162,7 @@ impl Default for AppSettings {
             custom_bg_color: None,
             ui_radius: UiRadius::Balanced,
             ui_density: UiDensity::Normal,
+            font_size_scale: FontSizeScale::Normal,
             next_profile_hotkey: None,
             turn_off_hotkey: None,
             language: default_language(),
@@ -530,6 +554,29 @@ pub fn import_profiles_from_file(path: &Path) -> Result<Vec<DisplayProfile>, Str
     Err("El archivo no contiene perfiles válidos de DisplayDeck".to_string())
 }
 
+pub fn factory_reset_in_dir(profiles_directory: &Path, settings_file: &Path) -> Result<(), String> {
+    if profiles_directory.exists() {
+        let entries = fs::read_dir(profiles_directory)
+            .map_err(|e| format!("No se pudo leer la carpeta de perfiles: {e}"))?;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("json") {
+                fs::remove_file(&p)
+                    .map_err(|e| format!("No se pudo eliminar perfil '{}': {e}", p.display()))?;
+            }
+        }
+    }
+    if settings_file.exists() {
+        fs::remove_file(settings_file)
+            .map_err(|e| format!("No se pudo eliminar configuración: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn factory_reset_all_data() -> Result<(), String> {
+    factory_reset_in_dir(&profiles_dir(), &settings_path())
+}
+
 pub fn resolve_startup_profile<'a>(
     settings: &AppSettings,
     profiles: &'a [DisplayProfile],
@@ -842,5 +889,26 @@ mod tests {
         let live = vec![make_mon("MON-A", true, true)];
         let matched = match_profile_by_live_monitors(&live, &profiles);
         assert_eq!(matched.map(|p| p.id.as_str()), Some("desk"));
+    }
+
+    #[test]
+    fn factory_reset_clears_profiles_and_settings() {
+        let root = std::env::temp_dir().join(format!("display_deck_reset_{}", now_unix()));
+        let profs = root.join("profiles");
+        let sets = root.join("settings.json");
+        fs::create_dir_all(&profs).unwrap();
+        fs::write(profs.join("p1.json"), "{}").unwrap();
+        fs::write(&sets, "{}").unwrap();
+
+        factory_reset_in_dir(&profs, &sets).expect("reset should succeed");
+        assert!(!profs.join("p1.json").exists());
+        assert!(!sets.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_settings_defaults_include_font_size_scale() {
+        let parsed: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.font_size_scale, FontSizeScale::Normal);
     }
 }
