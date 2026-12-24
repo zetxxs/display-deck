@@ -196,6 +196,11 @@ fn handle_cli_if_present() -> Option<i32> {
                                         p.audio_device_id.as_deref(),
                                         p.audio_comm_device_id.as_deref(),
                                     );
+                                    let mut sets = profile::load_settings();
+                                    if sets.last_applied_profile_id.as_deref() != Some(p.id.as_str()) {
+                                        sets.last_applied_profile_id = Some(p.id.clone());
+                                        let _ = profile::save_settings(&sets);
+                                    }
                                     println!("Perfil '{}' aplicado.", p.name);
                                     return Some(0);
                                 }
@@ -293,22 +298,30 @@ fn main() -> eframe::Result<()> {
         None => std::process::exit(0),
     };
 
+    let is_first_run = !profile::settings_path().exists();
     let mut settings = profile::load_settings();
     settings.start_with_windows = autostart::is_enabled();
-    let start_minimized =
-        std::env::args().any(|a| a == "--minimized") || settings.start_minimized;
+    if is_first_run {
+        let _ = profile::save_settings(&settings);
+    }
+    let start_minimized = if is_first_run {
+        false
+    } else {
+        std::env::args().any(|a| a == "--minimized") || settings.start_minimized
+    };
     logger::init();
     let shared_settings = Arc::new(Mutex::new(settings.clone()));
 
     let profiles = profile::load_all_profiles().unwrap_or_default();
     logger::info(&format!(
-        "Loaded {} profile(s), language={}, start_minimized={}",
+        "Loaded {} profile(s), language={}, first_run={}, start_minimized={}",
         profiles.len(),
         settings.language,
+        is_first_run,
         start_minimized
     ));
     let shared_profiles = Arc::new(Mutex::new(profiles.clone()));
-    let last_applied_profile_id = Arc::new(Mutex::new(None::<String>));
+    let last_applied_profile_id = Arc::new(Mutex::new(settings.last_applied_profile_id.clone()));
     let window_visible = Arc::new(AtomicBool::new(!start_minimized));
 
     let mut hotkey_manager = HotkeyManager::new().ok();
@@ -376,6 +389,110 @@ fn main() -> eframe::Result<()> {
             let last_bg = Arc::clone(&last_id_for_bg);
             let vis_bg = Arc::clone(&visible_for_bg);
 
+            if !wait_relaunch {
+                let profs_st = Arc::clone(&shared_for_bg);
+                let sets_st = Arc::clone(&settings_for_bg);
+                let last_st = Arc::clone(&last_id_for_bg);
+                let vis_st = Arc::clone(&visible_for_bg);
+                let tx_st = event_tx.clone();
+                let ctx_st = cc.egui_ctx.clone();
+                std::thread::spawn(move || {
+                    if start_minimized {
+                        std::thread::sleep(Duration::from_millis(800));
+                    }
+                    let sets = sets_st.lock().unwrap().clone();
+                    let profs = profs_st.lock().unwrap().clone();
+
+                    let mut applied_startup_profile: Option<DisplayProfile> = None;
+                    if let Some(p) = profile::resolve_startup_profile(&sets, &profs) {
+                        match display::apply_profile(p) {
+                            Ok(()) => {
+                                logger::info(&format!("Startup applied profile '{}'", p.name));
+                                record_last_applied_profile(&last_st, &sets_st, &p.id);
+                                if let Err(e) = audio::apply_profile_audio(
+                                    p.audio_device_id.as_deref(),
+                                    p.audio_comm_device_id.as_deref(),
+                                ) {
+                                    logger::error(&format!("Startup audio switch failed: {e}"));
+                                }
+                                if vis_st.load(Ordering::Relaxed) {
+                                    let _ = tx_st.send(AppEvent::DisplayTopologyChanged);
+                                    ctx_st.request_repaint();
+                                }
+                                applied_startup_profile = Some(p.clone());
+                            }
+                            Err(e) => {
+                                logger::error(&format!("Startup apply '{}' failed: {e}", p.name));
+                            }
+                        }
+                    }
+
+                    let audio_target_data: Option<(String, Option<String>, Option<String>)> =
+                        if sets.enforce_profile_audio_on_startup {
+                            let has_audio = |p: &DisplayProfile| {
+                                p.audio_device_id.as_deref().is_some_and(|s| !s.is_empty())
+                                    || p.audio_comm_device_id
+                                        .as_deref()
+                                        .is_some_and(|s| !s.is_empty())
+                            };
+                            applied_startup_profile
+                                .as_ref()
+                                .filter(|p| has_audio(p))
+                                .or_else(|| {
+                                    sets.last_applied_profile_id.as_deref().and_then(|id| {
+                                        profs.iter().find(|p| p.id == id && has_audio(p))
+                                    })
+                                })
+                                .or_else(|| {
+                                    display::capture_current_config().ok().and_then(|cfg| {
+                                        profile::match_profile_by_live_monitors(
+                                            &cfg.monitors,
+                                            &profs,
+                                        )
+                                        .filter(|p| has_audio(p))
+                                    })
+                                })
+                                .map(|p| {
+                                    (
+                                        p.name.clone(),
+                                        p.audio_device_id.clone(),
+                                        p.audio_comm_device_id.clone(),
+                                    )
+                                })
+                        } else {
+                            None
+                        };
+
+                    drop(applied_startup_profile);
+                    drop(profs);
+                    drop(sets);
+
+                    if let Some((target_name, target_def, target_comm)) = audio_target_data {
+                        for delay_secs in [0u64, 2, 5] {
+                            if delay_secs > 0 {
+                                std::thread::sleep(Duration::from_secs(delay_secs));
+                            }
+                            match audio::ensure_profile_audio(
+                                target_def.as_deref(),
+                                target_comm.as_deref(),
+                            ) {
+                                Ok(true) => logger::info(&format!(
+                                    "Startup audio enforced for profile '{target_name}'"
+                                )),
+                                Ok(false) => {}
+                                Err(e) => logger::error(&format!(
+                                    "Startup audio enforcement failed for '{target_name}': {e}"
+                                )),
+                            }
+                        }
+                    }
+
+                    if !vis_st.load(Ordering::Relaxed) {
+                        trim_process_memory();
+                    }
+                });
+            }
+
             {
                 let vis_wake = Arc::clone(&visible_for_bg);
                 let tx_wake = event_tx.clone();
@@ -406,7 +523,7 @@ fn main() -> eframe::Result<()> {
                 let hk_rx = GlobalHotKeyEvent::receiver();
 
                 let handle_profile_trigger = |pid: &str| {
-                    *last_bg.lock().unwrap() = Some(pid.to_string());
+                    record_last_applied_profile(&last_bg, &settings_bg, pid);
                     if vis_bg.load(Ordering::Relaxed) {
                         let _ = tx.send(AppEvent::ApplyProfileById(pid.to_string()));
                         egui_ctx.request_repaint();
@@ -493,6 +610,7 @@ fn main() -> eframe::Result<()> {
                                         let ctx_f = egui_ctx.clone();
                                         let vis_f = Arc::clone(&vis_bg);
                                         let profs_f = Arc::clone(&profiles_bg);
+                                        let sets_f = Arc::clone(&settings_bg);
                                         let last_f = Arc::clone(&last_bg);
                                         flyout::toggle_tray_flyout(profs, active_id, sets, move |act| {
                                             use flyout::FlyoutAction;
@@ -510,7 +628,7 @@ fn main() -> eframe::Result<()> {
                                                     ctx_f.request_repaint();
                                                 }
                                                 FlyoutAction::ApplyProfile(pid) => {
-                                                    *last_f.lock().unwrap() = Some(pid.clone());
+                                                    record_last_applied_profile(&last_f, &sets_f, &pid);
                                                     if vis_f.load(Ordering::Relaxed) {
                                                         let _ = tx_f.send(AppEvent::ApplyProfileById(pid));
                                                         ctx_f.request_repaint();
@@ -589,4 +707,17 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+
+fn record_last_applied_profile(
+    last_applied: &Arc<Mutex<Option<String>>>,
+    shared_settings: &Arc<Mutex<profile::AppSettings>>,
+    pid: &str,
+) {
+    *last_applied.lock().unwrap() = Some(pid.to_string());
+    let mut sets = shared_settings.lock().unwrap();
+    if sets.last_applied_profile_id.as_deref() != Some(pid) {
+        sets.last_applied_profile_id = Some(pid.to_string());
+        let _ = profile::save_settings(&sets);
+    }
 }

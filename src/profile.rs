@@ -16,12 +16,49 @@ pub enum CloseBehavior {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum StartupProfileMode {
+    #[default]
+    None,
+    LastApplied,
+    Specific,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum UpdateCheckFrequency {
     Never,
     OnStartup,
     #[default]
     Daily,
     Weekly,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfacePreset {
+    #[default]
+    Default,
+    Oled,
+    Slate,
+    Warm,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiRadius {
+    Sharp,
+    #[default]
+    Balanced,
+    Rounded,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Normal,
+    Comfortable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -34,10 +71,28 @@ pub struct AppSettings {
     pub close_behavior: CloseBehavior,
     #[serde(default)]
     pub start_minimized: bool,
+    #[serde(default)]
+    pub startup_profile_mode: StartupProfileMode,
+    #[serde(default)]
+    pub startup_profile_id: Option<String>,
+    #[serde(default)]
+    pub last_applied_profile_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub enforce_profile_audio_on_startup: bool,
     #[serde(default = "default_accent")]
     pub accent_color: String,
     #[serde(default)]
     pub light_mode: bool,
+    #[serde(default)]
+    pub follow_system_theme: bool,
+    #[serde(default)]
+    pub surface_preset: SurfacePreset,
+    #[serde(default)]
+    pub custom_bg_color: Option<String>,
+    #[serde(default)]
+    pub ui_radius: UiRadius,
+    #[serde(default)]
+    pub ui_density: UiDensity,
     #[serde(default)]
     pub next_profile_hotkey: Option<HotkeyBinding>,
     #[serde(default)]
@@ -73,8 +128,17 @@ impl Default for AppSettings {
             close_to_tray: true,
             close_behavior: CloseBehavior::Ask,
             start_minimized: false,
+            startup_profile_mode: StartupProfileMode::None,
+            startup_profile_id: None,
+            last_applied_profile_id: None,
+            enforce_profile_audio_on_startup: true,
             accent_color: default_accent(),
             light_mode: false,
+            follow_system_theme: false,
+            surface_preset: SurfacePreset::Default,
+            custom_bg_color: None,
+            ui_radius: UiRadius::Balanced,
+            ui_density: UiDensity::Normal,
             next_profile_hotkey: None,
             turn_off_hotkey: None,
             language: default_language(),
@@ -466,6 +530,53 @@ pub fn import_profiles_from_file(path: &Path) -> Result<Vec<DisplayProfile>, Str
     Err("El archivo no contiene perfiles válidos de DisplayDeck".to_string())
 }
 
+pub fn resolve_startup_profile<'a>(
+    settings: &AppSettings,
+    profiles: &'a [DisplayProfile],
+) -> Option<&'a DisplayProfile> {
+    match settings.startup_profile_mode {
+        StartupProfileMode::None => None,
+        StartupProfileMode::LastApplied => settings
+            .last_applied_profile_id
+            .as_deref()
+            .and_then(|id| profiles.iter().find(|p| p.id == id)),
+        StartupProfileMode::Specific => settings
+            .startup_profile_id
+            .as_deref()
+            .and_then(|id| profiles.iter().find(|p| p.id == id)),
+    }
+}
+
+fn active_monitor_signature(monitors: &[MonitorSummary]) -> Vec<(String, bool)> {
+    let mut sig: Vec<(String, bool)> = monitors
+        .iter()
+        .filter(|m| m.active)
+        .map(|m| {
+            let key = if m.device_path.is_empty() {
+                m.friendly_name.clone()
+            } else {
+                m.device_path.clone()
+            };
+            (key, m.is_primary)
+        })
+        .collect();
+    sig.sort();
+    sig
+}
+
+pub fn match_profile_by_live_monitors<'a>(
+    live_monitors: &[MonitorSummary],
+    profiles: &'a [DisplayProfile],
+) -> Option<&'a DisplayProfile> {
+    let live_sig = active_monitor_signature(live_monitors);
+    if live_sig.is_empty() {
+        return None;
+    }
+    profiles
+        .iter()
+        .find(|p| active_monitor_signature(&p.monitors) == live_sig)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,5 +730,117 @@ mod tests {
         let _ = fs::remove_dir_all(&temp_dir);
 
         assert_eq!(loaded, vec![profile]);
+    }
+
+    #[test]
+    fn legacy_settings_json_deserializes_with_startup_defaults() {
+        let json = r#"{
+            "start_with_windows": true,
+            "light_mode": true
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(json).expect("legacy settings should parse");
+        assert!(parsed.start_with_windows);
+        assert!(parsed.light_mode);
+        assert_eq!(parsed.startup_profile_mode, StartupProfileMode::None);
+        assert_eq!(parsed.startup_profile_id, None);
+        assert_eq!(parsed.last_applied_profile_id, None);
+        assert!(parsed.enforce_profile_audio_on_startup);
+        assert!(!parsed.follow_system_theme);
+        assert_eq!(parsed.surface_preset, SurfacePreset::Default);
+        assert_eq!(parsed.custom_bg_color, None);
+        assert_eq!(parsed.ui_radius, UiRadius::Balanced);
+        assert_eq!(parsed.ui_density, UiDensity::Normal);
+    }
+
+    #[test]
+    fn resolve_startup_profile_handles_none_last_and_specific() {
+        let p1 = DisplayProfile {
+            id: "p1".to_string(),
+            name: "Desk".to_string(),
+            hotkey: None,
+            created_at_unix: 1,
+            monitors: vec![],
+            adapters: vec![],
+            paths: vec![],
+            modes: vec![],
+            audio_device_id: None,
+            audio_device_name: None,
+            audio_comm_device_id: None,
+            audio_comm_device_name: None,
+        };
+        let p2 = DisplayProfile {
+            id: "p2".to_string(),
+            name: "TV".to_string(),
+            ..p1.clone()
+        };
+        let profiles = vec![p1, p2];
+
+        let mut s = AppSettings::default();
+        assert!(resolve_startup_profile(&s, &profiles).is_none());
+
+        s.startup_profile_mode = StartupProfileMode::LastApplied;
+        s.last_applied_profile_id = Some("p2".to_string());
+        assert_eq!(
+            resolve_startup_profile(&s, &profiles).map(|p| p.id.as_str()),
+            Some("p2")
+        );
+
+        s.startup_profile_mode = StartupProfileMode::Specific;
+        s.startup_profile_id = Some("p1".to_string());
+        assert_eq!(
+            resolve_startup_profile(&s, &profiles).map(|p| p.id.as_str()),
+            Some("p1")
+        );
+
+        s.startup_profile_id = Some("missing".to_string());
+        assert!(resolve_startup_profile(&s, &profiles).is_none());
+    }
+
+    #[test]
+    fn match_profile_by_live_monitors_matches_active_topology() {
+        let make_mon = |path: &str, active: bool, primary: bool| MonitorSummary {
+            index: 1,
+            friendly_name: path.to_string(),
+            device_path: path.to_string(),
+            adapter_path: String::new(),
+            source_id: 0,
+            target_id: 0,
+            gdi_device_name: String::new(),
+            active,
+            is_primary: primary,
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60.0,
+            rotation_deg: 0,
+            dpi_scale_percent: 100,
+        };
+
+        let p_tv = DisplayProfile {
+            id: "tv".to_string(),
+            name: "TV".to_string(),
+            hotkey: None,
+            created_at_unix: 1,
+            monitors: vec![make_mon("MON-A", false, false), make_mon("MON-TV", true, true)],
+            adapters: vec![],
+            paths: vec![],
+            modes: vec![],
+            audio_device_id: Some("hdmi".to_string()),
+            audio_device_name: None,
+            audio_comm_device_id: None,
+            audio_comm_device_name: None,
+        };
+        let p_desk = DisplayProfile {
+            id: "desk".to_string(),
+            name: "Desk".to_string(),
+            monitors: vec![make_mon("MON-A", true, true), make_mon("MON-TV", false, false)],
+            ..p_tv.clone()
+        };
+        let profiles = vec![p_tv, p_desk];
+
+        let live = vec![make_mon("MON-A", true, true)];
+        let matched = match_profile_by_live_monitors(&live, &profiles);
+        assert_eq!(matched.map(|p| p.id.as_str()), Some("desk"));
     }
 }

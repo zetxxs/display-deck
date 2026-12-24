@@ -8,7 +8,7 @@ use crate::i18n::{self, Language, Strings, LANGUAGE_CHOICES};
 use crate::icons;
 use crate::profile::{
     self, AppSettings, CloseBehavior, DisplayProfile, HotkeyBinding, MonitorSummary,
-    UpdateCheckFrequency,
+    StartupProfileMode, SurfacePreset, UiDensity, UiRadius, UpdateCheckFrequency,
 };
 use crate::tray::TrayManager;
 use crate::updater::{self, ReleaseInfo, UpdateCheckResult};
@@ -41,7 +41,7 @@ pub enum AppEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SettingsTab {
     General,
-    Language,
+    Startup,
     Hotkeys,
     Appearance,
     Updates,
@@ -96,6 +96,8 @@ pub(crate) struct Palette {
     pub(crate) ink_muted: Color32,
     pub(crate) accent: Color32,
     pub(crate) danger: Color32,
+    pub(crate) radius_ctrl: u8,
+    pub(crate) radius_panel: u8,
 }
 
 const ACCENT_PRESETS: &[(&str, &str, Color32, Color32)] = &[
@@ -124,6 +126,117 @@ fn parse_hex_color(s: &str) -> Option<Color32> {
     Some(Color32::from_rgb(r, g, b))
 }
 
+fn detect_windows_light_theme() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let mut val: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut val as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    ok.is_ok() && val != 0
+}
+
+fn shift_color(c: Color32, delta: i16) -> Color32 {
+    let apply = |ch: u8| -> u8 { (ch as i16 + delta).clamp(0, 255) as u8 };
+    Color32::from_rgb(apply(c.r()), apply(c.g()), apply(c.b()))
+}
+
+fn relative_luminance(c: Color32) -> f32 {
+    (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32) / 255.0
+}
+
+fn surface_colors_for(preset: SurfacePreset, light: bool) -> (Color32, Color32, Color32, Color32, Color32, Color32, Color32) {
+    // Returns (desk, workspace, chrome, elevated, hover, row_active, hairline)
+    if light {
+        match preset {
+            SurfacePreset::Default => (
+                Color32::from_rgb(232, 230, 224),
+                Color32::from_rgb(244, 243, 239),
+                Color32::from_rgb(252, 252, 250),
+                Color32::from_rgb(255, 255, 255),
+                Color32::from_rgb(234, 232, 226),
+                Color32::from_rgb(236, 234, 228),
+                Color32::from_rgb(216, 214, 207),
+            ),
+            SurfacePreset::Oled => (
+                Color32::from_rgb(236, 236, 238),
+                Color32::from_rgb(248, 248, 250),
+                Color32::from_rgb(255, 255, 255),
+                Color32::from_rgb(255, 255, 255),
+                Color32::from_rgb(238, 238, 241),
+                Color32::from_rgb(240, 240, 244),
+                Color32::from_rgb(220, 220, 226),
+            ),
+            SurfacePreset::Slate => (
+                Color32::from_rgb(220, 226, 235),
+                Color32::from_rgb(236, 240, 246),
+                Color32::from_rgb(246, 248, 252),
+                Color32::from_rgb(252, 253, 255),
+                Color32::from_rgb(222, 228, 238),
+                Color32::from_rgb(226, 232, 241),
+                Color32::from_rgb(198, 208, 222),
+            ),
+            SurfacePreset::Warm => (
+                Color32::from_rgb(236, 228, 214),
+                Color32::from_rgb(246, 241, 232),
+                Color32::from_rgb(252, 249, 242),
+                Color32::from_rgb(255, 253, 248),
+                Color32::from_rgb(238, 230, 216),
+                Color32::from_rgb(240, 233, 220),
+                Color32::from_rgb(218, 208, 192),
+            ),
+        }
+    } else {
+        match preset {
+            SurfacePreset::Default => (
+                Color32::from_rgb(14, 14, 16),
+                Color32::from_rgb(18, 18, 21),
+                Color32::from_rgb(23, 23, 26),
+                Color32::from_rgb(30, 30, 34),
+                Color32::from_rgb(38, 38, 44),
+                Color32::from_rgb(34, 34, 39),
+                Color32::from_rgb(38, 38, 44),
+            ),
+            SurfacePreset::Oled => (
+                Color32::from_rgb(0, 0, 0),
+                Color32::from_rgb(4, 4, 6),
+                Color32::from_rgb(9, 9, 11),
+                Color32::from_rgb(16, 16, 20),
+                Color32::from_rgb(24, 24, 30),
+                Color32::from_rgb(20, 20, 26),
+                Color32::from_rgb(32, 32, 38),
+            ),
+            SurfacePreset::Slate => (
+                Color32::from_rgb(13, 17, 24),
+                Color32::from_rgb(17, 22, 31),
+                Color32::from_rgb(22, 29, 40),
+                Color32::from_rgb(28, 37, 50),
+                Color32::from_rgb(36, 47, 63),
+                Color32::from_rgb(31, 41, 56),
+                Color32::from_rgb(42, 54, 72),
+            ),
+            SurfacePreset::Warm => (
+                Color32::from_rgb(19, 16, 14),
+                Color32::from_rgb(24, 20, 18),
+                Color32::from_rgb(30, 25, 22),
+                Color32::from_rgb(38, 32, 28),
+                Color32::from_rgb(48, 41, 36),
+                Color32::from_rgb(43, 36, 31),
+                Color32::from_rgb(54, 46, 40),
+            ),
+        }
+    }
+}
+
 impl Palette {
     pub(crate) fn from_settings(s: &AppSettings) -> Self {
         let custom = parse_hex_color(&s.accent_color);
@@ -132,40 +245,99 @@ impl Palette {
             .find(|(k, _, _, _)| *k == s.accent_color)
             .copied()
             .unwrap_or(ACCENT_PRESETS[0]);
-        let chosen_dark = custom.unwrap_or(dark_acc);
-        let chosen_light = custom.unwrap_or(light_acc);
+        let (radius_ctrl, radius_panel) = match s.ui_radius {
+            UiRadius::Sharp => (2, 4),
+            UiRadius::Balanced => (6, 8),
+            UiRadius::Rounded => (10, 12),
+        };
 
-        if s.light_mode {
+        let custom_bg = s.custom_bg_color.as_deref().and_then(parse_hex_color);
+        if let Some(base) = custom_bg {
+            let light = relative_luminance(base) > 0.52;
+            let (bg_desk, bg_workspace, bg_chrome, bg_elevated, bg_hover, bg_row_active, hairline) =
+                if light {
+                    (
+                        shift_color(base, -14),
+                        base,
+                        shift_color(base, 8),
+                        shift_color(base, 16),
+                        shift_color(base, -12),
+                        shift_color(base, -8),
+                        shift_color(base, -28),
+                    )
+                } else {
+                    (
+                        shift_color(base, -6),
+                        base,
+                        shift_color(base, 7),
+                        shift_color(base, 15),
+                        shift_color(base, 24),
+                        shift_color(base, 18),
+                        shift_color(base, 28),
+                    )
+                };
+            return Self {
+                light,
+                bg_desk,
+                bg_workspace,
+                bg_chrome,
+                bg_elevated,
+                bg_hover,
+                bg_row_active,
+                hairline,
+                ink_primary: if light { Color32::from_rgb(24, 24, 27) } else { Color32::from_rgb(236, 234, 228) },
+                ink_secondary: if light { Color32::from_rgb(82, 82, 91) } else { Color32::from_rgb(165, 163, 156) },
+                ink_muted: if light { Color32::from_rgb(113, 113, 122) } else { Color32::from_rgb(120, 118, 112) },
+                accent: custom.unwrap_or(if light { light_acc } else { dark_acc }),
+                danger: if light { Color32::from_rgb(196, 52, 52) } else { Color32::from_rgb(214, 69, 69) },
+                radius_ctrl,
+                radius_panel,
+            };
+        }
+
+        let is_light = if s.follow_system_theme {
+            detect_windows_light_theme()
+        } else {
+            s.light_mode
+        };
+        let (bg_desk, bg_workspace, bg_chrome, bg_elevated, bg_hover, bg_row_active, hairline) =
+            surface_colors_for(s.surface_preset, is_light);
+
+        if is_light {
             Self {
                 light: true,
-                bg_desk: Color32::from_rgb(232, 230, 224),
-                bg_workspace: Color32::from_rgb(244, 243, 239),
-                bg_chrome: Color32::from_rgb(252, 252, 250),
-                bg_elevated: Color32::from_rgb(255, 255, 255),
-                bg_hover: Color32::from_rgb(234, 232, 226),
-                bg_row_active: Color32::from_rgb(236, 234, 228),
-                hairline: Color32::from_rgb(216, 214, 207),
+                bg_desk,
+                bg_workspace,
+                bg_chrome,
+                bg_elevated,
+                bg_hover,
+                bg_row_active,
+                hairline,
                 ink_primary: Color32::from_rgb(24, 24, 27),
                 ink_secondary: Color32::from_rgb(82, 82, 91),
                 ink_muted: Color32::from_rgb(113, 113, 122),
-                accent: chosen_light,
+                accent: custom.unwrap_or(light_acc),
                 danger: Color32::from_rgb(196, 52, 52),
+                radius_ctrl,
+                radius_panel,
             }
         } else {
             Self {
                 light: false,
-                bg_desk: Color32::from_rgb(14, 14, 16),
-                bg_workspace: Color32::from_rgb(18, 18, 21),
-                bg_chrome: Color32::from_rgb(23, 23, 26),
-                bg_elevated: Color32::from_rgb(30, 30, 34),
-                bg_hover: Color32::from_rgb(38, 38, 44),
-                bg_row_active: Color32::from_rgb(34, 34, 39),
-                hairline: Color32::from_rgb(38, 38, 44),
+                bg_desk,
+                bg_workspace,
+                bg_chrome,
+                bg_elevated,
+                bg_hover,
+                bg_row_active,
+                hairline,
                 ink_primary: Color32::from_rgb(236, 234, 228),
                 ink_secondary: Color32::from_rgb(155, 153, 146),
                 ink_muted: Color32::from_rgb(112, 110, 104),
-                accent: chosen_dark,
+                accent: custom.unwrap_or(dark_acc),
                 danger: Color32::from_rgb(214, 69, 69),
+                radius_ctrl,
+                radius_panel,
             }
         }
     }
@@ -235,7 +407,7 @@ impl DisplayDeckApp {
         let settings = shared_settings.lock().unwrap().clone();
         setup_fonts(&cc.egui_ctx, i18n::resolve_language(&settings.language));
         let palette = Palette::from_settings(&settings);
-        apply_palette_theme(&cc.egui_ctx, &palette);
+        apply_palette_theme(&cc.egui_ctx, &palette, &settings);
 
         let live_config = display::capture_current_config().ok();
         let audio_devices_cache = audio::list_playback_devices();
@@ -331,6 +503,10 @@ impl DisplayDeckApp {
         self.window_visible.store(false, Ordering::Relaxed);
         self.hidden_at = Some(Instant::now());
         self.available_modes_cache.clear();
+        self.available_modes_cache.shrink_to_fit();
+        self.audio_devices_cache.clear();
+        self.audio_devices_cache.shrink_to_fit();
+        ctx.forget_all_images();
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         crate::trim_process_memory();
     }
@@ -460,6 +636,11 @@ impl DisplayDeckApp {
         match display::apply_profile(&profile) {
             Ok(()) => {
                 *self.last_applied_profile_id.lock().unwrap() = Some(id.to_string());
+                if self.settings.last_applied_profile_id.as_deref() != Some(id) {
+                    self.settings.last_applied_profile_id = Some(id.to_string());
+                    *self.shared_settings.lock().unwrap() = self.settings.clone();
+                    let _ = profile::save_settings(&self.settings);
+                }
                 if let Err(e) = audio::apply_profile_audio(
                     profile.audio_device_id.as_deref(),
                     profile.audio_comm_device_id.as_deref(),
@@ -756,6 +937,20 @@ impl DisplayDeckApp {
                 .unwrap_or(ViewSelection::LiveState)
         };
         self.selection = next_sel;
+        let mut settings_dirty = false;
+        if self.settings.startup_profile_id.as_deref() == Some(id) {
+            self.settings.startup_profile_id = None;
+            settings_dirty = true;
+        }
+        if self.settings.last_applied_profile_id.as_deref() == Some(id) {
+            self.settings.last_applied_profile_id = None;
+            *self.last_applied_profile_id.lock().unwrap() = None;
+            settings_dirty = true;
+        }
+        if settings_dirty {
+            *self.shared_settings.lock().unwrap() = self.settings.clone();
+            let _ = profile::save_settings(&self.settings);
+        }
         self.load_working_from_selection();
         self.sync_hotkeys_and_tray();
         self.show_toast(s.profile_deleted, false);
@@ -2996,6 +3191,11 @@ impl DisplayDeckApp {
             return;
         }
 
+        let screen = ctx.screen_rect();
+        let modal_w = 700.0_f32.min((screen.width() - 32.0).max(520.0));
+        let modal_h = 510.0_f32.min((screen.height() - 32.0).max(400.0));
+        let rail_w = 176.0_f32;
+
         let mut language_changed = false;
         let mut auto_check_updates_tab = false;
 
@@ -3004,737 +3204,1229 @@ impl DisplayDeckApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(560.0, 450.0))
+            .fixed_size(Vec2::new(modal_w, modal_h))
             .frame(
                 egui::Frame::new()
                     .fill(pal.bg_chrome)
                     .stroke(Stroke::new(1.0_f32, pal.hairline))
                     .corner_radius(CornerRadius::same(10))
-                    .inner_margin(20.0),
+                    .inner_margin(0.0),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(icons::svg_icon(
-                        icons::URI_SETTINGS,
-                        icons::SETTINGS_SVG,
-                        17.0,
-                        Some(pal.accent),
-                    ));
-                    ui.label(
-                        RichText::new(s.settings_tooltip)
-                            .size(16.0)
-                            .strong()
-                            .color(pal.ink_primary),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::image(icons::svg_icon(
-                                    icons::URI_CLOSE,
-                                    icons::CLOSE_SVG,
-                                    14.0,
-                                    Some(pal.ink_secondary),
-                                ))
-                                .fill(Color32::TRANSPARENT),
-                            )
-                            .clicked()
-                        {
-                            self.show_settings_modal = false;
-                        }
-                    });
-                });
-
-                ui.add_space(10.0);
-
-                // Tabs: General | Language | Hotkeys | Appearance | Updates
-                ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(self.settings_tab == SettingsTab::General, s.tab_general)
-                        .clicked()
-                    {
-                        self.settings_tab = SettingsTab::General;
-                    }
-                    if ui
-                        .selectable_label(self.settings_tab == SettingsTab::Language, s.tab_language)
-                        .clicked()
-                    {
-                        self.settings_tab = SettingsTab::Language;
-                    }
-                    if ui
-                        .selectable_label(self.settings_tab == SettingsTab::Hotkeys, s.tab_hotkeys)
-                        .clicked()
-                    {
-                        self.settings_tab = SettingsTab::Hotkeys;
-                    }
-                    if ui
-                        .selectable_label(self.settings_tab == SettingsTab::Appearance, s.tab_appearance)
-                        .clicked()
-                    {
-                        self.settings_tab = SettingsTab::Appearance;
-                    }
-                    if ui
-                        .selectable_label(self.settings_tab == SettingsTab::Updates, s.tab_updates)
-                        .clicked()
-                    {
-                        self.settings_tab = SettingsTab::Updates;
-                        if matches!(self.update_state, UpdateUiState::Idle) {
-                            auto_check_updates_tab = true;
-                        }
-                    }
-                });
-                ui.separator();
-                ui.add_space(10.0);
-
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let (full_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(modal_w, modal_h), Sense::hover());
                 let mut settings_changed = false;
 
-                match self.settings_tab {
-                    SettingsTab::General => {
-                        let mut start_win = self.settings.start_with_windows;
-                        if ui
-                            .checkbox(&mut start_win, s.start_with_windows)
-                            .changed()
-                        {
-                            match autostart::set_enabled(start_win) {
-                                Ok(()) => {
-                                    self.settings.start_with_windows = start_win;
-                                    settings_changed = true;
-                                    self.show_toast(
-                                        if start_win {
-                                            s.autostart_enabled
-                                        } else {
-                                            s.autostart_disabled
-                                        },
-                                        false,
-                                    );
-                                }
-                                Err(e) => self.show_toast(e, true),
-                            }
-                        }
+                // Left navigation rail
+                let rail_rect = Rect::from_min_size(
+                    full_rect.min,
+                    Vec2::new(rail_w, modal_h),
+                );
+                ui.painter().rect_filled(
+                    rail_rect,
+                    CornerRadius {
+                        nw: 10,
+                        sw: 10,
+                        ne: 0,
+                        se: 0,
+                    },
+                    pal.bg_desk,
+                );
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rail_rect.right(), rail_rect.top()),
+                        Pos2::new(rail_rect.right(), rail_rect.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, pal.hairline),
+                );
 
-                        ui.add_space(6.0);
-                        if ui
-                            .checkbox(&mut self.settings.start_minimized, s.start_minimized_label)
-                            .changed()
-                        {
-                            settings_changed = true;
-                        }
-
-                        ui.add_space(8.0);
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(rail_rect.shrink2(Vec2::new(10.0, 16.0)))
+                        .layout(Layout::top_down(Align::LEFT)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(s.on_close_label).size(12.5).color(pal.ink_secondary));
-                            let cur_label = match self.settings.close_behavior {
-                                CloseBehavior::Ask => s.close_ask,
-                                CloseBehavior::MinimizeToTray => s.close_minimize,
-                                CloseBehavior::Exit => s.close_exit,
-                            };
-                            egui::ComboBox::from_id_salt("close_behavior_combo")
-                                .selected_text(cur_label)
-                                .width(195.0)
-                                .show_ui(ui, |ui| {
-                                    for (val, text) in [
-                                        (CloseBehavior::Ask, s.close_ask),
-                                        (CloseBehavior::MinimizeToTray, s.close_minimize),
-                                        (CloseBehavior::Exit, s.close_exit),
-                                    ] {
-                                        if ui
-                                            .selectable_label(self.settings.close_behavior == val, text)
-                                            .clicked()
-                                        {
-                                            self.settings.close_behavior = val;
-                                            settings_changed = true;
-                                        }
-                                    }
-                                });
-                        });
-
-                        ui.add_space(16.0);
-                        ui.label(RichText::new(s.backup_and_profiles).size(13.0).strong().color(pal.ink_primary));
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Button::image_and_text(
-                                        icons::svg_icon(icons::URI_FOLDER, icons::FOLDER_SVG, 14.0, Some(pal.ink_primary)),
-                                        RichText::new(s.open_folder).size(12.5),
-                                    )
-                                    .fill(pal.bg_elevated)
-                                    .stroke(Stroke::new(1.0_f32, pal.hairline)),
-                                )
-                                .clicked()
-                            {
-                                let dir = profile::profiles_dir();
-                                let _ = std::fs::create_dir_all(&dir);
-                                let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
-                            }
-
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new(s.open_log).size(12.5))
-                                        .fill(pal.bg_elevated)
-                                        .stroke(Stroke::new(1.0_f32, pal.hairline)),
-                                )
-                                .clicked()
-                            {
-                                let log_file = crate::logger::log_path();
-                                if !log_file.exists() {
-                                    crate::logger::init();
-                                }
-                                let _ = std::process::Command::new("explorer.exe")
-                                    .arg(format!("/select,{}", log_file.display()))
-                                    .spawn();
-                            }
-
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new(s.export_json).size(12.5))
-                                        .fill(pal.bg_elevated)
-                                        .stroke(Stroke::new(1.0_f32, pal.hairline)),
-                                )
-                                .clicked()
-                            {
-                                if let Some(path) = pick_json_file(true) {
-                                    let profiles = self.shared_profiles.lock().unwrap().clone();
-                                    match profile::export_profiles_to_file(&profiles, &path) {
-                                        Ok(()) => self.show_toast(s.profiles_exported, false),
-                                        Err(e) => self.show_toast(e, true),
-                                    }
-                                }
-                            }
-
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new(s.import_json).size(12.5))
-                                        .fill(pal.bg_elevated)
-                                        .stroke(Stroke::new(1.0_f32, pal.hairline)),
-                                )
-                                .clicked()
-                            {
-                                if let Some(path) = pick_json_file(false) {
-                                    match profile::import_profiles_from_file(&path) {
-                                        Ok(list) => {
-                                            let mut count = 0usize;
-                                            for mut p in list {
-                                                p.id = profile::generate_profile_id(&p.name);
-                                                if profile::save_profile(&p).is_ok() {
-                                                    self.shared_profiles.lock().unwrap().push(p);
-                                                    count += 1;
-                                                }
-                                            }
-                                            self.sync_hotkeys_and_tray();
-                                            self.show_toast(
-                                                format!("{count} {}", s.profiles_imported_suffix),
-                                                false,
-                                            );
-                                        }
-                                        Err(e) => self.show_toast(e, true),
-                                    }
-                                }
-                            }
-                        });
-
-                        ui.add_space(16.0);
-                        ui.label(
-                            RichText::new("CLI: display-deck.exe --apply \"Name\" | --save \"Name\" | --off | --minimized")
-                                .monospace()
-                                .size(11.0)
-                                .color(pal.ink_secondary),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "DisplayDeck v{} · GPL-3.0-or-later",
-                                updater::CURRENT_VERSION
-                            ))
-                            .size(11.0)
-                            .color(pal.ink_muted),
-                        );
-                    }
-                    SettingsTab::Language => {
-                        ui.label(
-                            RichText::new(s.language_label)
-                                .size(13.0)
-                                .strong()
-                                .color(pal.ink_primary),
-                        );
-                        ui.add_space(8.0);
-
-                        let is_auto = self.settings.language == "auto";
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 34.0],
-                                egui::Button::new(
-                                    RichText::new(s.language_auto)
-                                        .size(13.0)
-                                        .color(if is_auto { Color32::WHITE } else { pal.ink_primary })
-                                        .strong(),
-                                )
-                                .fill(if is_auto { pal.accent } else { pal.bg_elevated })
-                                .stroke(Stroke::new(
-                                    1.0_f32,
-                                    if is_auto { pal.accent } else { pal.hairline },
-                                )),
-                            )
-                            .clicked()
-                            && !is_auto
-                        {
-                            self.settings.language = "auto".to_string();
-                            settings_changed = true;
-                            language_changed = true;
-                        }
-
-                        ui.add_space(10.0);
-                        let langs: Vec<(&str, &str)> = LANGUAGE_CHOICES
-                            .iter()
-                            .copied()
-                            .filter(|(c, _)| *c != "auto")
-                            .collect();
-
-                        egui::ScrollArea::vertical().max_height(265.0).show(ui, |ui| {
-                            for pair in langs.chunks(2) {
-                                ui.columns(2, |cols| {
-                                    for (col_idx, &(code, label)) in pair.iter().enumerate() {
-                                        let selected = self.settings.language == code;
-                                        if cols[col_idx]
-                                            .add_sized(
-                                                [cols[col_idx].available_width(), 32.0],
-                                                egui::Button::new(
-                                                    RichText::new(label).size(12.5).color(
-                                                        if selected {
-                                                            Color32::WHITE
-                                                        } else {
-                                                            pal.ink_primary
-                                                        },
-                                                    ),
-                                                )
-                                                .fill(if selected {
-                                                    pal.accent
-                                                } else {
-                                                    pal.bg_elevated
-                                                })
-                                                .stroke(Stroke::new(
-                                                    1.0_f32,
-                                                    if selected { pal.accent } else { pal.hairline },
-                                                )),
-                                            )
-                                            .clicked()
-                                            && !selected
-                                        {
-                                            self.settings.language = code.to_string();
-                                            settings_changed = true;
-                                            language_changed = true;
-                                        }
-                                    }
-                                });
-                                ui.add_space(6.0);
-                            }
-                        });
-                    }
-                    SettingsTab::Hotkeys => {
-                        ui.label(RichText::new(s.global_actions).size(13.0).strong().color(pal.ink_primary));
-                        ui.add_space(6.0);
-
-                        let next_hk = self.settings.next_profile_hotkey.clone();
-                        let off_hk = self.settings.turn_off_hotkey.clone();
-                        let mut edit_req: Option<(HotkeyTarget, Option<HotkeyBinding>)> = None;
-                        let mut clear_req: Option<HotkeyTarget> = None;
-
-                        egui::Grid::new("global_hk_grid")
-                            .num_columns(3)
-                            .spacing([12.0, 8.0])
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(s.next_profile).size(13.0).color(pal.ink_primary));
-                                ui.label(
-                                    RichText::new(
-                                        next_hk
-                                            .as_ref()
-                                            .map(|h| h.display_label())
-                                            .unwrap_or_else(|| s.unassigned.to_string()),
-                                    )
-                                    .monospace()
-                                    .size(12.0)
-                                    .color(if next_hk.is_some() { pal.accent } else { pal.ink_muted }),
-                                );
-                                ui.horizontal(|ui| {
-                                    if ui.button(s.edit).clicked() {
-                                        edit_req = Some((HotkeyTarget::NextProfile, next_hk.clone()));
-                                    }
-                                    if next_hk.is_some() && ui.small_button("×").clicked() {
-                                        clear_req = Some(HotkeyTarget::NextProfile);
-                                    }
-                                });
-                                ui.end_row();
-
-                                ui.label(RichText::new(s.turn_off_monitors).size(13.0).color(pal.ink_primary));
-                                ui.label(
-                                    RichText::new(
-                                        off_hk
-                                            .as_ref()
-                                            .map(|h| h.display_label())
-                                            .unwrap_or_else(|| s.unassigned.to_string()),
-                                    )
-                                    .monospace()
-                                    .size(12.0)
-                                    .color(if off_hk.is_some() { pal.accent } else { pal.ink_muted }),
-                                );
-                                ui.horizontal(|ui| {
-                                    if ui.button(s.edit).clicked() {
-                                        edit_req = Some((HotkeyTarget::TurnOffMonitors, off_hk.clone()));
-                                    }
-                                    if off_hk.is_some() && ui.small_button("×").clicked() {
-                                        clear_req = Some(HotkeyTarget::TurnOffMonitors);
-                                    }
-                                });
-                                ui.end_row();
-                            });
-
-                        ui.add_space(14.0);
-                        ui.label(RichText::new(s.saved_profiles_label).size(13.0).strong().color(pal.ink_primary));
-                        ui.add_space(6.0);
-
-                        let profile_hks: Vec<(String, String, Option<HotkeyBinding>)> = {
-                            let guard = self.shared_profiles.lock().unwrap();
-                            guard
-                                .iter()
-                                .map(|p| (p.id.clone(), p.name.clone(), p.hotkey.clone()))
-                                .collect()
-                        };
-                        if profile_hks.is_empty() {
-                            ui.label(RichText::new(s.no_saved_profiles).size(12.0).color(pal.ink_muted));
-                        } else {
-                            egui::ScrollArea::vertical().max_height(155.0).show(ui, |ui| {
-                                egui::Grid::new("profile_hk_grid")
-                                    .num_columns(3)
-                                    .spacing([12.0, 6.0])
-                                    .show(ui, |ui| {
-                                        for (pid, pname, photkey) in &profile_hks {
-                                            ui.label(RichText::new(pname).size(12.5).color(pal.ink_primary));
-                                            ui.label(
-                                                RichText::new(
-                                                    photkey
-                                                        .as_ref()
-                                                        .map(|h| h.display_label())
-                                                        .unwrap_or_else(|| s.unassigned.to_string()),
-                                                )
-                                                .monospace()
-                                                .size(12.0)
-                                                .color(if photkey.is_some() { pal.accent } else { pal.ink_muted }),
-                                            );
-                                            ui.horizontal(|ui| {
-                                                if ui.button(s.edit).clicked() {
-                                                    edit_req = Some((
-                                                        HotkeyTarget::Profile(pid.clone()),
-                                                        photkey.clone(),
-                                                    ));
-                                                }
-                                                if photkey.is_some() && ui.small_button("×").clicked() {
-                                                    clear_req = Some(HotkeyTarget::Profile(pid.clone()));
-                                                }
-                                            });
-                                            ui.end_row();
-                                        }
-                                    });
-                            });
-                        }
-
-                        if let Some((target, existing)) = edit_req {
-                            self.open_hotkey_modal(ctx, target, existing.as_ref());
-                        }
-                        if let Some(target) = clear_req {
-                            self.apply_hotkey_target(target, None);
-                        }
-                    }
-                    SettingsTab::Appearance => {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(s.theme_label).size(12.5).color(pal.ink_secondary));
-                            if ui.selectable_label(!self.settings.light_mode, s.theme_dark).clicked()
-                                && self.settings.light_mode
-                            {
-                                self.settings.light_mode = false;
-                                settings_changed = true;
-                            }
-                            if ui.selectable_label(self.settings.light_mode, s.theme_light).clicked()
-                                && !self.settings.light_mode
-                            {
-                                self.settings.light_mode = true;
-                                settings_changed = true;
-                            }
+                            ui.add_space(6.0);
+                            ui.add(icons::svg_icon(
+                                icons::URI_SETTINGS,
+                                icons::SETTINGS_SVG,
+                                16.0,
+                                Some(pal.accent),
+                            ));
+                            ui.label(
+                                RichText::new(s.settings_tooltip)
+                                    .size(14.5)
+                                    .strong()
+                                    .color(pal.ink_primary),
+                            );
                         });
 
                         ui.add_space(12.0);
-                        ui.label(RichText::new(s.accent_color_label).size(12.5).color(pal.ink_secondary));
-                        ui.add_space(6.0);
-                        for (chunk_idx, row) in ACCENT_PRESETS.chunks(6).enumerate() {
-                            ui.horizontal(|ui| {
-                                for (item_idx, &(key, _fallback_label, dark_col, light_col)) in row.iter().enumerate() {
-                                    let label = s.accent_names[chunk_idx * 6 + item_idx];
-                                    let swatch_col = if self.settings.light_mode { light_col } else { dark_col };
-                                    let selected = self.settings.accent_color == key;
-                                    let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-                                    ui.painter().circle_filled(s_rect.center(), 9.5, swatch_col);
-                                    if selected {
-                                        ui.painter().circle_stroke(
-                                            s_rect.center(),
-                                            11.5,
-                                            Stroke::new(1.8_f32, pal.ink_primary),
-                                        );
-                                    }
-                                    if s_resp.on_hover_text(label).clicked() && !selected {
-                                        self.settings.accent_color = key.to_string();
-                                        settings_changed = true;
-                                    }
-                                }
-                            });
-                        }
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(s.custom_color_label).size(12.0).color(pal.ink_secondary));
-                            let mut custom_col = pal.accent;
-                            if egui::color_picker::color_edit_button_srgba(
-                                ui,
-                                &mut custom_col,
-                                egui::color_picker::Alpha::Opaque,
-                            )
-                            .changed()
-                            {
-                                self.settings.accent_color = format!(
-                                    "#{:02X}{:02X}{:02X}",
-                                    custom_col.r(),
-                                    custom_col.g(),
-                                    custom_col.b()
-                                );
-                                settings_changed = true;
+
+                        let nav_items = [
+                            (SettingsTab::General, s.tab_general, icons::URI_SLIDERS, icons::SLIDERS_SVG),
+                            (SettingsTab::Startup, s.tab_startup, icons::URI_POWER, icons::POWER_SVG),
+                            (SettingsTab::Hotkeys, s.tab_hotkeys, icons::URI_KEYBOARD, icons::KEYBOARD_SVG),
+                            (SettingsTab::Appearance, s.tab_appearance, icons::URI_PALETTE, icons::PALETTE_SVG),
+                            (SettingsTab::Updates, s.tab_updates, icons::URI_DOWNLOAD, icons::DOWNLOAD_SVG),
+                        ];
+
+                        for (tab, label, icon_uri, icon_bytes) in nav_items {
+                            let active = self.settings_tab == tab;
+                            let (item_rect, item_resp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 34.0),
+                                Sense::click(),
+                            );
+                            if item_resp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            if self.settings.accent_color.starts_with('#') {
+                            let bg = if active {
+                                pal.bg_row_active
+                            } else if item_resp.hovered() {
+                                pal.bg_hover
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            ui.painter().rect_filled(item_rect, CornerRadius::same(6), bg);
+                            if active {
+                                ui.painter().rect_filled(
+                                    Rect::from_min_max(
+                                        Pos2::new(item_rect.left(), item_rect.top() + 6.0),
+                                        Pos2::new(item_rect.left() + 2.5, item_rect.bottom() - 6.0),
+                                    ),
+                                    CornerRadius::same(1),
+                                    pal.accent,
+                                );
+                            }
+                            let icon_tint = if active { pal.accent } else { pal.ink_secondary };
+                            let icon_rect = Rect::from_center_size(
+                                Pos2::new(item_rect.left() + 18.0, item_rect.center().y),
+                                Vec2::splat(14.0),
+                            );
+                            icons::svg_icon(icon_uri, icon_bytes, 14.0, Some(icon_tint))
+                                .paint_at(ui, icon_rect);
+                            ui.painter().text(
+                                Pos2::new(item_rect.left() + 34.0, item_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                label,
+                                FontId::proportional(13.0),
+                                if active { pal.ink_primary } else { pal.ink_secondary },
+                            );
+
+                            if item_resp.clicked() && !active {
+                                self.settings_tab = tab.clone();
+                                if tab == SettingsTab::Updates
+                                    && matches!(self.update_state, UpdateUiState::Idle)
+                                {
+                                    auto_check_updates_tab = true;
+                                }
+                            }
+                        }
+
+                        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new(&self.settings.accent_color)
+                                    RichText::new("GPL-3.0-or-later")
+                                        .size(10.5)
+                                        .color(pal.ink_muted),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(format!("v{}", updater::CURRENT_VERSION))
                                         .monospace()
-                                        .size(11.5)
+                                        .size(11.0)
                                         .color(pal.ink_secondary),
                                 );
-                            }
+                            });
                         });
-                    }
-                    SettingsTab::Updates => {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(s.current_version_label)
-                                    .size(12.5)
-                                    .color(pal.ink_secondary),
-                            );
-                            ui.label(
-                                RichText::new(format!("v{}", updater::CURRENT_VERSION))
-                                    .monospace()
-                                    .strong()
-                                    .size(13.0)
-                                    .color(pal.accent),
-                            );
-                        });
+                    },
+                );
 
-                        ui.add_space(10.0);
-                        if ui
-                            .checkbox(&mut self.settings.auto_check_updates, s.auto_check_updates)
-                            .changed()
-                        {
-                            settings_changed = true;
-                        }
+                // Right content pane
+                let content_rect = Rect::from_min_max(
+                    Pos2::new(rail_rect.right() + 1.0, full_rect.top()),
+                    Pos2::new(full_rect.right(), full_rect.top() + modal_h),
+                );
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(content_rect.shrink2(Vec2::new(22.0, 18.0)))
+                        .layout(Layout::top_down(Align::LEFT)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                        let (tab_title, tab_desc) = match self.settings_tab {
+                            SettingsTab::General => (s.tab_general, s.tab_general_desc),
+                            SettingsTab::Startup => (s.tab_startup, s.tab_startup_desc),
+                            SettingsTab::Hotkeys => (s.tab_hotkeys, s.tab_hotkeys_desc),
+                            SettingsTab::Appearance => (s.tab_appearance, s.tab_appearance_desc),
+                            SettingsTab::Updates => (s.tab_updates, s.tab_updates_desc),
+                        };
 
-                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(s.check_frequency_label)
-                                    .size(12.5)
-                                    .color(pal.ink_secondary),
-                            );
-                            let freq_label = match self.settings.update_check_frequency {
-                                UpdateCheckFrequency::Never => s.freq_never,
-                                UpdateCheckFrequency::OnStartup => s.freq_on_startup,
-                                UpdateCheckFrequency::Daily => s.freq_daily,
-                                UpdateCheckFrequency::Weekly => s.freq_weekly,
-                            };
-                            ui.add_enabled_ui(self.settings.auto_check_updates, |ui| {
-                                egui::ComboBox::from_id_salt("update_freq_combo")
-                                    .selected_text(freq_label)
-                                    .width(175.0)
-                                    .show_ui(ui, |ui| {
-                                        for (val, text) in [
-                                            (UpdateCheckFrequency::OnStartup, s.freq_on_startup),
-                                            (UpdateCheckFrequency::Daily, s.freq_daily),
-                                            (UpdateCheckFrequency::Weekly, s.freq_weekly),
-                                            (UpdateCheckFrequency::Never, s.freq_never),
-                                        ] {
-                                            if ui
-                                                .selectable_label(
-                                                    self.settings.update_check_frequency == val,
-                                                    text,
-                                                )
-                                                .clicked()
-                                            {
-                                                self.settings.update_check_frequency = val;
-                                                settings_changed = true;
-                                            }
-                                        }
-                                    });
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(
+                                    RichText::new(tab_title)
+                                        .size(17.0)
+                                        .strong()
+                                        .color(pal.ink_primary),
+                                );
+                                ui.label(
+                                    RichText::new(tab_desc)
+                                        .size(12.0)
+                                        .color(pal.ink_secondary),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                                let close_btn = ui
+                                    .add(
+                                        egui::Button::image(icons::svg_icon(
+                                            icons::URI_CLOSE,
+                                            icons::CLOSE_SVG,
+                                            14.0,
+                                            Some(pal.ink_secondary),
+                                        ))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE)
+                                        .min_size(Vec2::splat(28.0)),
+                                    )
+                                    .on_hover_text(s.close);
+                                if close_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if close_btn.clicked() {
+                                    self.show_settings_modal = false;
+                                }
                             });
                         });
 
                         ui.add_space(6.0);
-                        ui.add_enabled_ui(self.settings.auto_check_updates, |ui| {
-                            if ui
-                                .checkbox(
-                                    &mut self.settings.auto_install_updates,
-                                    s.auto_install_updates,
-                                )
-                                .changed()
-                            {
-                                settings_changed = true;
-                            }
-                        });
+                        settings_divider(ui, &pal);
+                        ui.add_space(6.0);
 
-                        ui.add_space(14.0);
-                        let busy = matches!(
-                            self.update_state,
-                            UpdateUiState::Checking | UpdateUiState::Downloading
-                        );
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                egui::Button::new(
-                                    RichText::new(s.check_now_btn)
-                                        .color(Color32::WHITE)
-                                        .strong()
-                                        .size(12.5),
-                                )
-                                .fill(pal.accent),
-                            )
-                            .clicked()
-                        {
-                            self.start_update_check(ctx, false);
-                        }
-
-                        ui.add_space(12.0);
-                        let mut install_url: Option<String> = None;
-                        let mut open_url: Option<String> = None;
-
-                        egui::Frame::new()
-                            .fill(pal.bg_desk)
-                            .stroke(Stroke::new(1.0_f32, pal.hairline))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(12.0)
+                        egui::ScrollArea::vertical()
+                            .id_salt("settings_content_scroll")
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                match &self.update_state {
-                                    UpdateUiState::Idle => {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} v{}",
-                                                s.current_version_label,
-                                                updater::CURRENT_VERSION
-                                            ))
-                                            .size(12.0)
-                                            .color(pal.ink_secondary),
-                                        );
-                                    }
-                                    UpdateUiState::Checking => {
-                                        ui.label(
-                                            RichText::new(s.checking_updates)
-                                                .size(12.5)
-                                                .color(pal.ink_primary),
-                                        );
-                                    }
-                                    UpdateUiState::UpToDate(latest_opt) => {
-                                        ui.label(
-                                            RichText::new(s.up_to_date)
-                                                .strong()
-                                                .size(12.5)
-                                                .color(pal.accent),
-                                        );
-                                        if let Some(info) = latest_opt {
-                                            ui.add_space(4.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{} {}",
-                                                        s.latest_github_version_label, info.tag_name
-                                                    ))
-                                                    .size(12.0)
-                                                    .color(pal.ink_secondary),
+                                match self.settings_tab {
+                                    SettingsTab::General => {
+                                        settings_group(ui, &pal, s.settings_section_window, |ui| {
+                                            settings_stacked_row(ui, &pal, s.on_close_label, None, |ui| {
+                                                let mut behavior = self.settings.close_behavior;
+                                                if segmented_control(
+                                                    ui,
+                                                    &pal,
+                                                    &mut behavior,
+                                                    &[
+                                                        (CloseBehavior::Ask, s.close_ask),
+                                                        (CloseBehavior::MinimizeToTray, s.close_minimize),
+                                                        (CloseBehavior::Exit, s.close_exit),
+                                                    ],
+                                                ) {
+                                                    self.settings.close_behavior = behavior;
+                                                    settings_changed = true;
+                                                }
+                                            });
+
+                                            settings_divider(ui, &pal);
+
+                                            settings_row(ui, &pal, s.language_label.trim_end_matches(':'), None, |ui| {
+                                                let current_lang_label = if self.settings.language == "auto" {
+                                                    s.language_auto
+                                                } else {
+                                                    LANGUAGE_CHOICES
+                                                        .iter()
+                                                        .find(|(code, _)| *code == self.settings.language)
+                                                        .map(|(_, label)| *label)
+                                                        .unwrap_or(s.language_auto)
+                                                };
+                                                egui::ComboBox::from_id_salt("general_language_combo")
+                                                    .selected_text(current_lang_label)
+                                                    .width(210.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for &(code, label) in LANGUAGE_CHOICES {
+                                                            let display_label = if code == "auto" {
+                                                                s.language_auto
+                                                            } else {
+                                                                label
+                                                            };
+                                                            let is_sel = self.settings.language == code;
+                                                            if ui.selectable_label(is_sel, display_label).clicked()
+                                                                && !is_sel
+                                                            {
+                                                                self.settings.language = code.to_string();
+                                                                settings_changed = true;
+                                                                language_changed = true;
+                                                            }
+                                                        }
+                                                    });
+                                            });
+                                        });
+
+                                        ui.add_space(14.0);
+
+                                        settings_group(ui, &pal, s.settings_section_data, |ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                                                let open_folder_btn = ui.add(
+                                                    egui::Button::image_and_text(
+                                                        icons::svg_icon(
+                                                            icons::URI_FOLDER,
+                                                            icons::FOLDER_SVG,
+                                                            13.5,
+                                                            Some(pal.ink_primary),
+                                                        ),
+                                                        RichText::new(s.open_folder).size(12.0),
+                                                    )
+                                                    .fill(pal.bg_elevated)
+                                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                    .min_size(Vec2::new(0.0, 28.0)),
                                                 );
-                                                if !info.html_url.is_empty()
-                                                    && ui.small_button(s.view_release_notes).clicked()
+                                                if open_folder_btn.hovered() {
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                if open_folder_btn.clicked() {
+                                                    let dir = profile::profiles_dir();
+                                                    let _ = std::fs::create_dir_all(&dir);
+                                                    let _ = std::process::Command::new("explorer.exe")
+                                                        .arg(dir)
+                                                        .spawn();
+                                                }
+
+                                                let open_log_btn = ui.add(
+                                                    egui::Button::new(RichText::new(s.open_log).size(12.0))
+                                                        .fill(pal.bg_elevated)
+                                                        .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                        .min_size(Vec2::new(0.0, 28.0)),
+                                                );
+                                                if open_log_btn.hovered() {
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                if open_log_btn.clicked() {
+                                                    let log_file = crate::logger::log_path();
+                                                    if !log_file.exists() {
+                                                        crate::logger::init();
+                                                    }
+                                                    let _ = std::process::Command::new("explorer.exe")
+                                                        .arg(format!("/select,{}", log_file.display()))
+                                                        .spawn();
+                                                }
+
+                                                let export_btn = ui.add(
+                                                    egui::Button::new(RichText::new(s.export_json).size(12.0))
+                                                        .fill(pal.bg_elevated)
+                                                        .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                        .min_size(Vec2::new(0.0, 28.0)),
+                                                );
+                                                if export_btn.hovered() {
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                if export_btn.clicked() {
+                                                    if let Some(path) = pick_json_file(true) {
+                                                        let profiles = self.shared_profiles.lock().unwrap().clone();
+                                                        match profile::export_profiles_to_file(&profiles, &path) {
+                                                            Ok(()) => self.show_toast(s.profiles_exported, false),
+                                                            Err(e) => self.show_toast(e, true),
+                                                        }
+                                                    }
+                                                }
+
+                                                let import_btn = ui.add(
+                                                    egui::Button::new(RichText::new(s.import_json).size(12.0))
+                                                        .fill(pal.bg_elevated)
+                                                        .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                        .min_size(Vec2::new(0.0, 28.0)),
+                                                );
+                                                if import_btn.hovered() {
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                if import_btn.clicked() {
+                                                    if let Some(path) = pick_json_file(false) {
+                                                        match profile::import_profiles_from_file(&path) {
+                                                            Ok(list) => {
+                                                                let mut count = 0usize;
+                                                                for mut p in list {
+                                                                    p.id = profile::generate_profile_id(&p.name);
+                                                                    if profile::save_profile(&p).is_ok() {
+                                                                        self.shared_profiles.lock().unwrap().push(p);
+                                                                        count += 1;
+                                                                    }
+                                                                }
+                                                                self.sync_hotkeys_and_tray();
+                                                                self.show_toast(
+                                                                    format!("{count} {}", s.profiles_imported_suffix),
+                                                                    false,
+                                                                );
+                                                            }
+                                                            Err(e) => self.show_toast(e, true),
+                                                        }
+                                                    }
+                                                }
+                                            });
+
+                                            settings_divider(ui, &pal);
+
+                                            ui.label(
+                                                RichText::new(
+                                                    "CLI: display-deck.exe --apply \"Name\" | --save \"Name\" | --off | --minimized",
+                                                )
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(pal.ink_muted),
+                                            );
+                                        });
+                                    }
+                                    SettingsTab::Startup => {
+                                        let profiles_snapshot: Vec<(String, String)> = {
+                                            let guard = self.shared_profiles.lock().unwrap();
+                                            guard
+                                                .iter()
+                                                .map(|p| (p.id.clone(), p.name.clone()))
+                                                .collect()
+                                        };
+
+                                        settings_group(ui, &pal, s.settings_section_startup, |ui| {
+                                            let mut start_win = self.settings.start_with_windows;
+                                            settings_row(ui, &pal, s.start_with_windows, None, |ui| {
+                                                if toggle_switch(ui, &pal, &mut start_win).changed() {
+                                                    match autostart::set_enabled(start_win) {
+                                                        Ok(()) => {
+                                                            self.settings.start_with_windows = start_win;
+                                                            settings_changed = true;
+                                                            self.show_toast(
+                                                                if start_win {
+                                                                    s.autostart_enabled
+                                                                } else {
+                                                                    s.autostart_disabled
+                                                                },
+                                                                false,
+                                                            );
+                                                        }
+                                                        Err(e) => self.show_toast(e, true),
+                                                    }
+                                                }
+                                            });
+
+                                            settings_divider(ui, &pal);
+
+                                            settings_row(ui, &pal, s.start_minimized_label, None, |ui| {
+                                                if toggle_switch(
+                                                    ui,
+                                                    &pal,
+                                                    &mut self.settings.start_minimized,
+                                                )
+                                                .changed()
                                                 {
-                                                    open_url = Some(info.html_url.clone());
+                                                    settings_changed = true;
+                                                }
+                                            });
+                                        });
+
+                                        ui.add_space(14.0);
+
+                                        settings_group(ui, &pal, s.startup_profile_label, |ui| {
+                                            ui.label(
+                                                RichText::new(s.startup_profile_desc)
+                                                    .size(11.5)
+                                                    .color(pal.ink_muted),
+                                            );
+                                            ui.add_space(6.0);
+                                            let mut mode = self.settings.startup_profile_mode;
+                                            if segmented_control(
+                                                ui,
+                                                &pal,
+                                                &mut mode,
+                                                &[
+                                                    (StartupProfileMode::None, s.startup_profile_none),
+                                                    (StartupProfileMode::LastApplied, s.startup_profile_last),
+                                                    (StartupProfileMode::Specific, s.startup_profile_specific),
+                                                ],
+                                            ) {
+                                                self.settings.startup_profile_mode = mode;
+                                                if mode == StartupProfileMode::Specific
+                                                    && self.settings.startup_profile_id.is_none()
+                                                {
+                                                    self.settings.startup_profile_id = profiles_snapshot
+                                                        .first()
+                                                        .map(|(id, _)| id.clone());
+                                                }
+                                                settings_changed = true;
+                                            }
+
+                                            match self.settings.startup_profile_mode {
+                                                StartupProfileMode::LastApplied => {
+                                                    ui.add_space(8.0);
+                                                    let last_name = self
+                                                        .settings
+                                                        .last_applied_profile_id
+                                                        .as_deref()
+                                                        .and_then(|id| {
+                                                            profiles_snapshot
+                                                                .iter()
+                                                                .find(|(pid, _)| pid == id)
+                                                                .map(|(_, name)| name.as_str())
+                                                        })
+                                                        .unwrap_or(s.startup_last_none);
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{} {}",
+                                                            s.startup_last_recorded_prefix, last_name
+                                                        ))
+                                                        .size(12.0)
+                                                        .color(pal.ink_secondary),
+                                                    );
+                                                }
+                                                StartupProfileMode::Specific => {
+                                                    ui.add_space(8.0);
+                                                    if profiles_snapshot.is_empty() {
+                                                        ui.label(
+                                                            RichText::new(s.startup_profile_none_saved)
+                                                                .size(12.0)
+                                                                .color(pal.ink_muted),
+                                                        );
+                                                    } else {
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(
+                                                                RichText::new(s.startup_profile_select_label)
+                                                                    .size(12.0)
+                                                                    .color(pal.ink_secondary),
+                                                            );
+                                                            let selected_name = self
+                                                                .settings
+                                                                .startup_profile_id
+                                                                .as_deref()
+                                                                .and_then(|id| {
+                                                                    profiles_snapshot
+                                                                        .iter()
+                                                                        .find(|(pid, _)| pid == id)
+                                                                        .map(|(_, n)| n.as_str())
+                                                                })
+                                                                .unwrap_or(s.unassigned);
+                                                            egui::ComboBox::from_id_salt("startup_profile_combo")
+                                                                .selected_text(selected_name)
+                                                                .width(240.0)
+                                                                .show_ui(ui, |ui| {
+                                                                    for (pid, pname) in &profiles_snapshot {
+                                                                        let is_sel = self
+                                                                            .settings
+                                                                            .startup_profile_id
+                                                                            .as_deref()
+                                                                            == Some(pid.as_str());
+                                                                        if ui.selectable_label(is_sel, pname).clicked() {
+                                                                            self.settings.startup_profile_id =
+                                                                                Some(pid.clone());
+                                                                            settings_changed = true;
+                                                                        }
+                                                                    }
+                                                                });
+                                                        });
+                                                    }
+                                                }
+                                                StartupProfileMode::None => {}
+                                            }
+                                        });
+
+                                        ui.add_space(14.0);
+
+                                        settings_group(ui, &pal, s.audio_label.trim_end_matches(':'), |ui| {
+                                            settings_row(
+                                                ui,
+                                                &pal,
+                                                s.enforce_startup_audio_label,
+                                                Some(s.enforce_startup_audio_desc),
+                                                |ui| {
+                                                    if toggle_switch(
+                                                        ui,
+                                                        &pal,
+                                                        &mut self.settings.enforce_profile_audio_on_startup,
+                                                    )
+                                                    .changed()
+                                                    {
+                                                        settings_changed = true;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                        SettingsTab::Hotkeys => {
+                                            let next_hk = self.settings.next_profile_hotkey.clone();
+                                            let off_hk = self.settings.turn_off_hotkey.clone();
+                                            let mut edit_req: Option<(HotkeyTarget, Option<HotkeyBinding>)> = None;
+                                            let mut clear_req: Option<HotkeyTarget> = None;
+
+                                            settings_group(ui, &pal, s.global_actions, |ui| {
+                                                let rows = [
+                                                    (s.next_profile, HotkeyTarget::NextProfile, next_hk),
+                                                    (s.turn_off_monitors, HotkeyTarget::TurnOffMonitors, off_hk),
+                                                ];
+                                                for (idx, (label, target, hk)) in rows.into_iter().enumerate() {
+                                                    if idx > 0 {
+                                                        settings_divider(ui, &pal);
+                                                    }
+                                                    settings_row(ui, &pal, label, None, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            let hk_label = hk
+                                                                .as_ref()
+                                                                .map(|h| h.display_label())
+                                                                .unwrap_or_else(|| s.unassigned.to_string());
+                                                            keycap_badge(ui, &pal, &hk_label, hk.is_some());
+                                                            let edit_btn = ui.add(
+                                                                egui::Button::new(RichText::new(s.edit).size(12.0))
+                                                                    .fill(pal.bg_elevated)
+                                                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                                    .min_size(Vec2::new(0.0, 26.0)),
+                                                            );
+                                                            if edit_btn.hovered() {
+                                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                            }
+                                                            if edit_btn.clicked() {
+                                                                edit_req = Some((target.clone(), hk.clone()));
+                                                            }
+                                                            if hk.is_some() {
+                                                                let clr_btn = ui.add(
+                                                                    egui::Button::new(
+                                                                        RichText::new("×")
+                                                                            .size(13.0)
+                                                                            .color(pal.ink_secondary),
+                                                                    )
+                                                                    .fill(Color32::TRANSPARENT)
+                                                                    .stroke(Stroke::NONE)
+                                                                    .min_size(Vec2::splat(26.0)),
+                                                                );
+                                                                if clr_btn.hovered() {
+                                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                                }
+                                                                if clr_btn.clicked() {
+                                                                    clear_req = Some(target);
+                                                                }
+                                                            }
+                                                        });
+                                                    });
+                                                }
+                                            });
+
+                                            ui.add_space(14.0);
+
+                                            let profile_hks: Vec<(String, String, Option<HotkeyBinding>)> = {
+                                                let guard = self.shared_profiles.lock().unwrap();
+                                                guard
+                                                    .iter()
+                                                    .map(|p| (p.id.clone(), p.name.clone(), p.hotkey.clone()))
+                                                    .collect()
+                                            };
+
+                                            settings_group(ui, &pal, s.saved_profiles_label, |ui| {
+                                                if profile_hks.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(s.no_saved_profiles)
+                                                            .size(12.0)
+                                                            .color(pal.ink_muted),
+                                                    );
+                                                } else {
+                                                    for (idx, (pid, pname, photkey)) in
+                                                        profile_hks.iter().enumerate()
+                                                    {
+                                                        if idx > 0 {
+                                                            settings_divider(ui, &pal);
+                                                        }
+                                                        settings_row(ui, &pal, pname, None, |ui| {
+                                                            ui.horizontal(|ui| {
+                                                                let hk_label = photkey
+                                                                    .as_ref()
+                                                                    .map(|h| h.display_label())
+                                                                    .unwrap_or_else(|| s.unassigned.to_string());
+                                                                keycap_badge(ui, &pal, &hk_label, photkey.is_some());
+                                                                let edit_btn = ui.add(
+                                                                    egui::Button::new(RichText::new(s.edit).size(12.0))
+                                                                        .fill(pal.bg_elevated)
+                                                                        .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                                        .min_size(Vec2::new(0.0, 26.0)),
+                                                                );
+                                                                if edit_btn.hovered() {
+                                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                                }
+                                                                if edit_btn.clicked() {
+                                                                    edit_req = Some((
+                                                                        HotkeyTarget::Profile(pid.clone()),
+                                                                        photkey.clone(),
+                                                                    ));
+                                                                }
+                                                                if photkey.is_some() {
+                                                                    let clr_btn = ui.add(
+                                                                        egui::Button::new(
+                                                                            RichText::new("×")
+                                                                                .size(13.0)
+                                                                                .color(pal.ink_secondary),
+                                                                        )
+                                                                        .fill(Color32::TRANSPARENT)
+                                                                        .stroke(Stroke::NONE)
+                                                                        .min_size(Vec2::splat(26.0)),
+                                                                    );
+                                                                    if clr_btn.hovered() {
+                                                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                                    }
+                                                                    if clr_btn.clicked() {
+                                                                        clear_req =
+                                                                            Some(HotkeyTarget::Profile(pid.clone()));
+                                                                    }
+                                                                }
+                                                            });
+                                                        });
+                                                    }
+                                                }
+                                            });
+
+                                            if let Some((target, existing)) = edit_req {
+                                                self.open_hotkey_modal(ctx, target, existing.as_ref());
+                                            }
+                                            if let Some(target) = clear_req {
+                                                self.apply_hotkey_target(target, None);
+                                            }
+                                        }
+                                        SettingsTab::Appearance => {
+                                            #[derive(Clone, Copy, PartialEq, Eq)]
+                                            enum ThemeModeChoice {
+                                                System,
+                                                Dark,
+                                                Light,
+                                            }
+                                            let mut mode = if self.settings.follow_system_theme {
+                                                ThemeModeChoice::System
+                                            } else if self.settings.light_mode {
+                                                ThemeModeChoice::Light
+                                            } else {
+                                                ThemeModeChoice::Dark
+                                            };
+
+                                            settings_group(ui, &pal, s.theme_label.trim_end_matches(':'), |ui| {
+                                                if segmented_control(
+                                                    ui,
+                                                    &pal,
+                                                    &mut mode,
+                                                    &[
+                                                        (ThemeModeChoice::System, s.theme_system),
+                                                        (ThemeModeChoice::Dark, s.theme_dark),
+                                                        (ThemeModeChoice::Light, s.theme_light),
+                                                    ],
+                                                ) {
+                                                    match mode {
+                                                        ThemeModeChoice::System => {
+                                                            self.settings.follow_system_theme = true;
+                                                        }
+                                                        ThemeModeChoice::Dark => {
+                                                            self.settings.follow_system_theme = false;
+                                                            self.settings.light_mode = false;
+                                                        }
+                                                        ThemeModeChoice::Light => {
+                                                            self.settings.follow_system_theme = false;
+                                                            self.settings.light_mode = true;
+                                                        }
+                                                    }
+                                                    settings_changed = true;
+                                                }
+
+                                                ui.add_space(10.0);
+                                                ui.columns(2, |cols| {
+                                                    if render_theme_preview_tile(
+                                                        &mut cols[0],
+                                                        &pal,
+                                                        s.theme_dark,
+                                                        false,
+                                                        self.settings.surface_preset,
+                                                        !self.settings.follow_system_theme && !self.settings.light_mode,
+                                                    ) {
+                                                        self.settings.follow_system_theme = false;
+                                                        self.settings.light_mode = false;
+                                                        settings_changed = true;
+                                                    }
+                                                    if render_theme_preview_tile(
+                                                        &mut cols[1],
+                                                        &pal,
+                                                        s.theme_light,
+                                                        true,
+                                                        self.settings.surface_preset,
+                                                        !self.settings.follow_system_theme && self.settings.light_mode,
+                                                    ) {
+                                                        self.settings.follow_system_theme = false;
+                                                        self.settings.light_mode = true;
+                                                        settings_changed = true;
+                                                    }
+                                                });
+
+                                                settings_divider(ui, &pal);
+
+                                                settings_stacked_row(ui, &pal, s.surface_preset_label, None, |ui| {
+                                                    let mut preset = self.settings.surface_preset;
+                                                    if segmented_control(
+                                                        ui,
+                                                        &pal,
+                                                        &mut preset,
+                                                        &[
+                                                            (SurfacePreset::Default, s.surface_default),
+                                                            (SurfacePreset::Oled, s.surface_oled),
+                                                            (SurfacePreset::Slate, s.surface_slate),
+                                                            (SurfacePreset::Warm, s.surface_warm),
+                                                        ],
+                                                    ) {
+                                                        self.settings.surface_preset = preset;
+                                                        self.settings.custom_bg_color = None;
+                                                        settings_changed = true;
+                                                    }
+                                                });
+
+                                                settings_divider(ui, &pal);
+
+                                                settings_row(ui, &pal, s.custom_bg_label.trim_end_matches(':'), None, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        if let Some(ref hex) = self.settings.custom_bg_color.clone() {
+                                                            ui.label(
+                                                                RichText::new(hex)
+                                                                    .monospace()
+                                                                    .size(11.5)
+                                                                    .color(pal.ink_secondary),
+                                                            );
+                                                            let clr_btn = ui.add(
+                                                                egui::Button::new(
+                                                                    RichText::new("×")
+                                                                        .size(13.0)
+                                                                        .color(pal.ink_secondary),
+                                                                )
+                                                                .fill(Color32::TRANSPARENT)
+                                                                .stroke(Stroke::NONE)
+                                                                .min_size(Vec2::splat(22.0)),
+                                                            );
+                                                            if clr_btn.hovered() {
+                                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                            }
+                                                            if clr_btn.clicked() {
+                                                                self.settings.custom_bg_color = None;
+                                                                settings_changed = true;
+                                                            }
+                                                        }
+                                                        let mut custom_bg = self
+                                                            .settings
+                                                            .custom_bg_color
+                                                            .as_deref()
+                                                            .and_then(parse_hex_color)
+                                                            .unwrap_or(pal.bg_workspace);
+                                                        if egui::color_picker::color_edit_button_srgba(
+                                                            ui,
+                                                            &mut custom_bg,
+                                                            egui::color_picker::Alpha::Opaque,
+                                                        )
+                                                        .changed()
+                                                        {
+                                                            self.settings.custom_bg_color = Some(format!(
+                                                                "#{:02X}{:02X}{:02X}",
+                                                                custom_bg.r(),
+                                                                custom_bg.g(),
+                                                                custom_bg.b()
+                                                            ));
+                                                            settings_changed = true;
+                                                        }
+                                                    });
+                                                });
+                                            });
+
+                                            ui.add_space(12.0);
+
+                                            settings_group(
+                                                ui,
+                                                &pal,
+                                                s.accent_color_label.trim_end_matches(':'),
+                                                |ui| {
+                                                    for (chunk_idx, row) in ACCENT_PRESETS.chunks(6).enumerate() {
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 10.0;
+                                                            for (item_idx, &(key, _fallback_label, dark_col, light_col)) in
+                                                                row.iter().enumerate()
+                                                            {
+                                                                let label = s.accent_names[chunk_idx * 6 + item_idx];
+                                                                let swatch_col = if pal.light {
+                                                                    light_col
+                                                                } else {
+                                                                    dark_col
+                                                                };
+                                                                let selected = self.settings.accent_color == key;
+                                                                let (s_rect, s_resp) = ui
+                                                                    .allocate_exact_size(Vec2::splat(30.0), Sense::click());
+                                                                if s_resp.hovered() {
+                                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                                }
+                                                                ui.painter().circle_filled(
+                                                                    s_rect.center(),
+                                                                    10.5,
+                                                                    swatch_col,
+                                                                );
+                                                                if selected {
+                                                                    ui.painter().circle_stroke(
+                                                                        s_rect.center(),
+                                                                        13.5,
+                                                                        Stroke::new(1.8_f32, pal.ink_primary),
+                                                                    );
+                                                                } else if s_resp.hovered() {
+                                                                    ui.painter().circle_stroke(
+                                                                        s_rect.center(),
+                                                                        13.0,
+                                                                        Stroke::new(1.2_f32, pal.hairline),
+                                                                    );
+                                                                }
+                                                                if s_resp.on_hover_text(label).clicked() && !selected {
+                                                                    self.settings.accent_color = key.to_string();
+                                                                    settings_changed = true;
+                                                                }
+                                                            }
+                                                        });
+                                                    }
+
+                                                    settings_divider(ui, &pal);
+
+                                                    settings_row(ui, &pal, s.custom_color_label.trim_end_matches(':'), None, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            if self.settings.accent_color.starts_with('#') {
+                                                                ui.label(
+                                                                    RichText::new(&self.settings.accent_color)
+                                                                        .monospace()
+                                                                        .size(11.5)
+                                                                        .color(pal.ink_secondary),
+                                                                );
+                                                            }
+                                                            let mut custom_col = pal.accent;
+                                                            if egui::color_picker::color_edit_button_srgba(
+                                                                ui,
+                                                                &mut custom_col,
+                                                                egui::color_picker::Alpha::Opaque,
+                                                            )
+                                                            .changed()
+                                                            {
+                                                                self.settings.accent_color = format!(
+                                                                    "#{:02X}{:02X}{:02X}",
+                                                                    custom_col.r(),
+                                                                    custom_col.g(),
+                                                                    custom_col.b()
+                                                                );
+                                                                settings_changed = true;
+                                                            }
+                                                        });
+                                                    });
+                                                },
+                                            );
+
+                                            ui.add_space(12.0);
+
+                                            settings_group(ui, &pal, s.ui_shape_section, |ui| {
+                                                settings_stacked_row(ui, &pal, s.corner_radius_label, None, |ui| {
+                                                    let mut r = self.settings.ui_radius;
+                                                    if segmented_control(
+                                                        ui,
+                                                        &pal,
+                                                        &mut r,
+                                                        &[
+                                                            (UiRadius::Sharp, s.radius_sharp),
+                                                            (UiRadius::Balanced, s.radius_balanced),
+                                                            (UiRadius::Rounded, s.radius_rounded),
+                                                        ],
+                                                    ) {
+                                                        self.settings.ui_radius = r;
+                                                        settings_changed = true;
+                                                    }
+                                                });
+
+                                                settings_divider(ui, &pal);
+
+                                                settings_stacked_row(ui, &pal, s.density_label, None, |ui| {
+                                                    let mut d = self.settings.ui_density;
+                                                    if segmented_control(
+                                                        ui,
+                                                        &pal,
+                                                        &mut d,
+                                                        &[
+                                                            (UiDensity::Compact, s.density_compact),
+                                                            (UiDensity::Normal, s.density_normal),
+                                                            (UiDensity::Comfortable, s.density_comfortable),
+                                                        ],
+                                                    ) {
+                                                        self.settings.ui_density = d;
+                                                        settings_changed = true;
+                                                    }
+                                                });
+                                            });
+
+                                            ui.add_space(10.0);
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                let reset_btn = ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new(s.reset_defaults)
+                                                            .size(12.0)
+                                                            .color(pal.ink_secondary),
+                                                    )
+                                                    .fill(pal.bg_elevated)
+                                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                    .min_size(Vec2::new(0.0, 28.0)),
+                                                );
+                                                if reset_btn.hovered() {
+                                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                if reset_btn.clicked() {
+                                                    self.settings.follow_system_theme = false;
+                                                    self.settings.light_mode = false;
+                                                    self.settings.surface_preset = SurfacePreset::Default;
+                                                    self.settings.custom_bg_color = None;
+                                                    self.settings.accent_color = "orange".to_string();
+                                                    self.settings.ui_radius = UiRadius::Balanced;
+                                                    self.settings.ui_density = UiDensity::Normal;
+                                                    settings_changed = true;
                                                 }
                                             });
                                         }
-                                    }
-                                    UpdateUiState::Available(info) => {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} {}",
-                                                s.update_available_prefix, info.tag_name
-                                            ))
-                                            .strong()
-                                            .size(13.0)
-                                            .color(pal.accent),
-                                        );
-                                        ui.add_space(8.0);
-                                        ui.horizontal(|ui| {
-                                            if let Some(ref dl_url) = info.download_url {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new(s.download_and_install)
-                                                                .color(Color32::WHITE)
-                                                                .strong(),
-                                                        )
-                                                        .fill(pal.accent),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    install_url = Some(dl_url.clone());
-                                                }
-                                            }
-                                            if !info.html_url.is_empty()
-                                                && ui.button(s.view_release_notes).clicked()
-                                            {
-                                                open_url = Some(info.html_url.clone());
-                                            }
-                                        });
-                                    }
-                                    UpdateUiState::Downloading => {
-                                        ui.label(
-                                            RichText::new(s.downloading_update)
-                                                .size(12.5)
-                                                .color(pal.accent),
-                                        );
-                                    }
-                                    UpdateUiState::Error(err) => {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} {err}",
-                                                s.update_error_prefix
-                                            ))
-                                            .size(12.0)
-                                            .color(pal.danger),
-                                        );
-                                    }
-                                }
-                            });
+                                        SettingsTab::Updates => {
+                                            let mut install_url: Option<String> = None;
+                                            let mut open_url: Option<String> = None;
+                                            let busy = matches!(
+                                                self.update_state,
+                                                UpdateUiState::Checking | UpdateUiState::Downloading
+                                            );
 
-                        if let Some(url) = install_url {
-                            self.start_update_install(ctx, &url);
-                        }
-                        if let Some(url) = open_url {
-                            let _ = std::process::Command::new("cmd")
-                                .args(["/C", "start", "", &url])
-                                .spawn();
-                        }
-                    }
-                }
+                                            egui::Frame::new()
+                                                .fill(pal.bg_workspace)
+                                                .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(14.0)
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.horizontal(|ui| {
+                                                        ui.vertical(|ui| {
+                                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                                            ui.horizontal(|ui| {
+                                                                ui.label(
+                                                                    RichText::new(s.current_version_label)
+                                                                        .size(12.5)
+                                                                        .color(pal.ink_secondary),
+                                                                );
+                                                                ui.label(
+                                                                    RichText::new(format!(
+                                                                        "v{}",
+                                                                        updater::CURRENT_VERSION
+                                                                    ))
+                                                                    .monospace()
+                                                                    .strong()
+                                                                    .size(13.0)
+                                                                    .color(pal.accent),
+                                                                );
+                                                            });
+
+                                                            match &self.update_state {
+                                                                UpdateUiState::Idle => {}
+                                                                UpdateUiState::Checking => {
+                                                                    ui.label(
+                                                                        RichText::new(s.checking_updates)
+                                                                            .size(12.5)
+                                                                            .color(pal.ink_primary),
+                                                                    );
+                                                                }
+                                                                UpdateUiState::UpToDate(latest_opt) => {
+                                                                    ui.label(
+                                                                        RichText::new(s.up_to_date)
+                                                                            .strong()
+                                                                            .size(12.5)
+                                                                            .color(pal.accent),
+                                                                    );
+                                                                    if let Some(info) = latest_opt {
+                                                                        ui.horizontal(|ui| {
+                                                                            ui.label(
+                                                                                RichText::new(format!(
+                                                                                    "{} {}",
+                                                                                    s.latest_github_version_label,
+                                                                                    info.tag_name
+                                                                                ))
+                                                                                .size(11.5)
+                                                                                .color(pal.ink_secondary),
+                                                                            );
+                                                                            if !info.html_url.is_empty()
+                                                                                && ui
+                                                                                    .small_button(s.view_release_notes)
+                                                                                    .clicked()
+                                                                            {
+                                                                                open_url = Some(info.html_url.clone());
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                }
+                                                                UpdateUiState::Available(info) => {
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{} {}",
+                                                                            s.update_available_prefix, info.tag_name
+                                                                        ))
+                                                                        .strong()
+                                                                        .size(13.0)
+                                                                        .color(pal.accent),
+                                                                    );
+                                                                    ui.add_space(4.0);
+                                                                    ui.horizontal(|ui| {
+                                                                        if let Some(ref dl_url) = info.download_url {
+                                                                            let btn = ui.add(
+                                                                                egui::Button::new(
+                                                                                    RichText::new(
+                                                                                        s.download_and_install,
+                                                                                    )
+                                                                                    .color(contrast_text_on(pal.accent))
+                                                                                    .strong(),
+                                                                                )
+                                                                                .fill(pal.accent),
+                                                                            );
+                                                                            if btn.hovered() {
+                                                                                ui.ctx().set_cursor_icon(
+                                                                                    CursorIcon::PointingHand,
+                                                                                );
+                                                                            }
+                                                                            if btn.clicked() {
+                                                                                install_url = Some(dl_url.clone());
+                                                                            }
+                                                                        }
+                                                                        if !info.html_url.is_empty()
+                                                                            && ui.button(s.view_release_notes).clicked()
+                                                                        {
+                                                                            open_url = Some(info.html_url.clone());
+                                                                        }
+                                                                    });
+                                                                }
+                                                                UpdateUiState::Downloading => {
+                                                                    ui.label(
+                                                                        RichText::new(s.downloading_update)
+                                                                            .size(12.5)
+                                                                            .color(pal.accent),
+                                                                    );
+                                                                }
+                                                                UpdateUiState::Error(err) => {
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{} {err}",
+                                                                            s.update_error_prefix
+                                                                        ))
+                                                                        .size(12.0)
+                                                                        .color(pal.danger),
+                                                                    );
+                                                                }
+                                                            }
+                                                        });
+
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::TOP),
+                                                            |ui| {
+                                                                let check_btn = ui.add_enabled(
+                                                                    !busy,
+                                                                    egui::Button::new(
+                                                                        RichText::new(s.check_now_btn)
+                                                                            .color(contrast_text_on(pal.accent))
+                                                                            .strong()
+                                                                            .size(12.0),
+                                                                    )
+                                                                    .fill(pal.accent)
+                                                                    .min_size(Vec2::new(0.0, 28.0)),
+                                                                );
+                                                                if !busy && check_btn.hovered() {
+                                                                    ui.ctx().set_cursor_icon(
+                                                                        CursorIcon::PointingHand,
+                                                                    );
+                                                                }
+                                                                if check_btn.clicked() {
+                                                                    self.start_update_check(ctx, false);
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                });
+
+                                            ui.add_space(14.0);
+
+                                            settings_group(ui, &pal, s.tab_updates, |ui| {
+                                                settings_row(ui, &pal, s.auto_check_updates, None, |ui| {
+                                                    if toggle_switch(
+                                                        ui,
+                                                        &pal,
+                                                        &mut self.settings.auto_check_updates,
+                                                    )
+                                                    .changed()
+                                                    {
+                                                        settings_changed = true;
+                                                    }
+                                                });
+
+                                                settings_divider(ui, &pal);
+
+                                                settings_row(ui, &pal, s.check_frequency_label, None, |ui| {
+                                                    let freq_label = match self.settings.update_check_frequency {
+                                                        UpdateCheckFrequency::Never => s.freq_never,
+                                                        UpdateCheckFrequency::OnStartup => s.freq_on_startup,
+                                                        UpdateCheckFrequency::Daily => s.freq_daily,
+                                                        UpdateCheckFrequency::Weekly => s.freq_weekly,
+                                                    };
+                                                    ui.add_enabled_ui(self.settings.auto_check_updates, |ui| {
+                                                        egui::ComboBox::from_id_salt("update_freq_combo")
+                                                            .selected_text(freq_label)
+                                                            .width(175.0)
+                                                            .show_ui(ui, |ui| {
+                                                                for (val, text) in [
+                                                                    (UpdateCheckFrequency::OnStartup, s.freq_on_startup),
+                                                                    (UpdateCheckFrequency::Daily, s.freq_daily),
+                                                                    (UpdateCheckFrequency::Weekly, s.freq_weekly),
+                                                                    (UpdateCheckFrequency::Never, s.freq_never),
+                                                                ] {
+                                                                    if ui
+                                                                        .selectable_label(
+                                                                            self.settings.update_check_frequency == val,
+                                                                            text,
+                                                                        )
+                                                                        .clicked()
+                                                                    {
+                                                                        self.settings.update_check_frequency = val;
+                                                                        settings_changed = true;
+                                                                    }
+                                                                }
+                                                            });
+                                                    });
+                                                });
+
+                                                settings_divider(ui, &pal);
+
+                                                settings_row(ui, &pal, s.auto_install_updates, None, |ui| {
+                                                    ui.add_enabled_ui(self.settings.auto_check_updates, |ui| {
+                                                        if toggle_switch(
+                                                            ui,
+                                                            &pal,
+                                                            &mut self.settings.auto_install_updates,
+                                                        )
+                                                        .changed()
+                                                        {
+                                                            settings_changed = true;
+                                                        }
+                                                    });
+                                                });
+                                            });
+
+                                            if let Some(url) = install_url {
+                                                self.start_update_install(ctx, &url);
+                                            }
+                                            if let Some(url) = open_url {
+                                                let _ = std::process::Command::new("cmd")
+                                                    .args(["/C", "start", "", &url])
+                                                    .spawn();
+                                            }
+                                        }
+                                    }
+                                });
+                    },
+                );
 
                 if settings_changed {
                     self.palette = Palette::from_settings(&self.settings);
-                    apply_palette_theme(ctx, &self.palette);
+                    apply_palette_theme(ctx, &self.palette, &self.settings);
                     *self.shared_settings.lock().unwrap() = self.settings.clone();
                     if let Err(e) = profile::save_settings(&self.settings) {
                         self.show_toast(e, true);
@@ -3790,18 +4482,41 @@ impl DisplayDeckApp {
                     ui.add(icons::svg_icon(
                         icons::URI_KEYBOARD,
                         icons::KEYBOARD_SVG,
-                        17.0,
+                        16.0,
                         Some(pal.accent),
                     ));
                     ui.label(
                         RichText::new(s.assign_global_hotkey)
-                            .size(16.0)
+                            .size(15.5)
                             .strong()
                             .color(pal.ink_primary),
                     );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let close_btn = ui.add(
+                            egui::Button::image(icons::svg_icon(
+                                icons::URI_CLOSE,
+                                icons::CLOSE_SVG,
+                                14.0,
+                                Some(pal.ink_secondary),
+                            ))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .min_size(Vec2::splat(26.0)),
+                        );
+                        if close_btn.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if close_btn.clicked() {
+                            self.hotkey_modal_target = None;
+                            self.hotkey_listening = false;
+                            self.sync_hotkeys_and_tray();
+                        }
+                    });
                 });
 
-                ui.add_space(12.0);
+                ui.add_space(6.0);
+                settings_divider(ui, &pal);
+                ui.add_space(10.0);
 
                 let box_frame = egui::Frame::new()
                     .fill(pal.bg_desk)
@@ -3878,29 +4593,53 @@ impl DisplayDeckApp {
                     ctx.memory_mut(|m| m.request_focus(egui::Id::new("hotkey_capture_box")));
                 }
 
-                ui.add_space(16.0);
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new(s.save_hotkey).color(Color32::WHITE).strong())
-                                .fill(pal.accent),
+                    let save_btn = ui.add(
+                        egui::Button::new(
+                            RichText::new(s.save_hotkey)
+                                .color(contrast_text_on(pal.accent))
+                                .strong(),
                         )
-                        .clicked()
-                    {
+                        .fill(pal.accent)
+                        .min_size(Vec2::new(0.0, 28.0)),
+                    );
+                    if save_btn.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if save_btn.clicked() {
                         let binding = self.hotkey_draft.clone();
                         self.hotkey_modal_target = None;
                         self.hotkey_listening = false;
                         self.apply_hotkey_target(target.clone(), Some(binding));
                     }
 
-                    if ui.button(s.remove_hotkey).clicked() {
+                    let rm_btn = ui.add(
+                        egui::Button::new(RichText::new(s.remove_hotkey).size(12.5))
+                            .fill(pal.bg_elevated)
+                            .stroke(Stroke::new(1.0_f32, pal.hairline))
+                            .min_size(Vec2::new(0.0, 28.0)),
+                    );
+                    if rm_btn.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if rm_btn.clicked() {
                         self.hotkey_modal_target = None;
                         self.hotkey_listening = false;
                         self.apply_hotkey_target(target, None);
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(s.cancel).clicked() {
+                        let cancel_btn = ui.add(
+                            egui::Button::new(RichText::new(s.cancel).size(12.5))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .min_size(Vec2::new(0.0, 28.0)),
+                        );
+                        if cancel_btn.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if cancel_btn.clicked() {
                             self.hotkey_modal_target = None;
                             self.hotkey_listening = false;
                             self.sync_hotkeys_and_tray();
@@ -4018,24 +4757,29 @@ impl DisplayDeckApp {
                             .color(pal.ink_primary),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::image(icons::svg_icon(
-                                    icons::URI_CLOSE,
-                                    icons::CLOSE_SVG,
-                                    14.0,
-                                    Some(pal.ink_secondary),
-                                ))
-                                .fill(Color32::TRANSPARENT),
-                            )
-                            .clicked()
-                        {
+                        let close_btn = ui.add(
+                            egui::Button::image(icons::svg_icon(
+                                icons::URI_CLOSE,
+                                icons::CLOSE_SVG,
+                                14.0,
+                                Some(pal.ink_secondary),
+                            ))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .min_size(Vec2::splat(26.0)),
+                        );
+                        if close_btn.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if close_btn.clicked() {
                             self.show_close_modal = false;
                         }
                     });
                 });
 
                 ui.add_space(6.0);
+                settings_divider(ui, &pal);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(s.close_modal_desc)
                         .size(12.5)
@@ -4047,17 +4791,19 @@ impl DisplayDeckApp {
 
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(s.close_minimize)
-                                    .color(Color32::WHITE)
-                                    .strong(),
-                            )
-                            .fill(pal.accent),
+                    let min_btn = ui.add(
+                        egui::Button::new(
+                            RichText::new(s.close_minimize)
+                                .color(contrast_text_on(pal.accent))
+                                .strong(),
                         )
-                        .clicked()
-                    {
+                        .fill(pal.accent)
+                        .min_size(Vec2::new(0.0, 28.0)),
+                    );
+                    if min_btn.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if min_btn.clicked() {
                         if self.remember_close_choice {
                             self.settings.close_behavior = CloseBehavior::MinimizeToTray;
                             *self.shared_settings.lock().unwrap() = self.settings.clone();
@@ -4068,16 +4814,18 @@ impl DisplayDeckApp {
                     }
 
                     ui.add_space(6.0);
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(s.close_exit).color(pal.danger),
-                            )
-                            .fill(pal.bg_elevated)
-                            .stroke(Stroke::new(1.0_f32, pal.hairline)),
+                    let exit_btn = ui.add(
+                        egui::Button::new(
+                            RichText::new(s.close_exit).color(pal.danger),
                         )
-                        .clicked()
-                    {
+                        .fill(pal.bg_elevated)
+                        .stroke(Stroke::new(1.0_f32, pal.hairline))
+                        .min_size(Vec2::new(0.0, 28.0)),
+                    );
+                    if exit_btn.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if exit_btn.clicked() {
                         if self.remember_close_choice {
                             self.settings.close_behavior = CloseBehavior::Exit;
                             *self.shared_settings.lock().unwrap() = self.settings.clone();
@@ -4270,6 +5018,295 @@ fn enable_monitor_without_collision(monitors: &mut [MonitorSummary], idx: usize)
         }
     }
     display::normalize_monitor_positions(monitors);
+}
+
+fn contrast_text_on(bg: Color32) -> Color32 {
+    let lum = (0.2126 * bg.r() as f32 + 0.7152 * bg.g() as f32 + 0.0722 * bg.b() as f32) / 255.0;
+    if lum > 0.52 {
+        Color32::from_rgb(20, 20, 22)
+    } else {
+        Color32::WHITE
+    }
+}
+
+fn toggle_switch(ui: &mut egui::Ui, pal: &Palette, on: &mut bool) -> egui::Response {
+    let size = Vec2::new(36.0, 20.0);
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let track_fill = if *on { pal.accent } else { pal.bg_desk };
+    let track_stroke = if *on {
+        Stroke::new(1.0_f32, pal.accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0_f32, pal.ink_muted)
+    } else {
+        Stroke::new(1.0_f32, pal.hairline)
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(10),
+        track_fill,
+        track_stroke,
+        StrokeKind::Inside,
+    );
+    let thumb_x = if *on {
+        rect.right() - 10.0
+    } else {
+        rect.left() + 10.0
+    };
+    let thumb_col = if *on {
+        contrast_text_on(pal.accent)
+    } else {
+        pal.ink_secondary
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(thumb_x, rect.center().y), 6.5, thumb_col);
+    resp
+}
+
+fn settings_group(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    title: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    ui.label(
+        RichText::new(title)
+            .size(12.0)
+            .strong()
+            .color(pal.ink_secondary),
+    );
+    ui.add_space(5.0);
+    egui::Frame::new()
+        .fill(pal.bg_workspace)
+        .stroke(Stroke::new(1.0_f32, pal.hairline))
+        .corner_radius(CornerRadius::same(pal.radius_panel))
+        .inner_margin(Margin::symmetric(14, 11))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add_contents(ui);
+        });
+}
+
+fn settings_row(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    title: &str,
+    desc: Option<&str>,
+    add_control: impl FnOnce(&mut egui::Ui),
+) {
+    let total_w = ui.available_width();
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_max_width((total_w * 0.62).max(160.0));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(title).size(12.5).color(pal.ink_primary));
+            if let Some(d) = desc {
+                ui.label(RichText::new(d).size(11.0).color(pal.ink_muted));
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            add_control(ui);
+        });
+    });
+}
+
+fn settings_stacked_row(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    title: &str,
+    desc: Option<&str>,
+    add_control: impl FnOnce(&mut egui::Ui),
+) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new(title).size(12.5).color(pal.ink_primary));
+        if let Some(d) = desc {
+            ui.label(RichText::new(d).size(11.0).color(pal.ink_muted));
+        }
+        ui.add_space(6.0);
+        add_control(ui);
+    });
+}
+
+fn settings_divider(ui: &mut egui::Ui, pal: &Palette) {
+    ui.add_space(4.0);
+    let rect = ui.allocate_space(Vec2::new(ui.available_width(), 1.0)).1;
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left(), rect.center().y),
+            Pos2::new(rect.right(), rect.center().y),
+        ],
+        Stroke::new(1.0_f32, pal.hairline),
+    );
+    ui.add_space(4.0);
+}
+
+fn segmented_control<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    current: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    let mut changed = false;
+    let count = options.len().max(1);
+    egui::Frame::new()
+        .fill(pal.bg_desk)
+        .stroke(Stroke::new(1.0_f32, pal.hairline))
+        .corner_radius(CornerRadius::same(pal.radius_ctrl))
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.columns(count, |cols| {
+                for (i, &(val, label)) in options.iter().enumerate() {
+                    let active = *current == val;
+                    let fill = if active {
+                        pal.accent
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let text_col = if active {
+                        contrast_text_on(pal.accent)
+                    } else {
+                        pal.ink_secondary
+                    };
+                    let btn = cols[i].add_sized(
+                        [cols[i].available_width(), 24.0],
+                        egui::Button::new(RichText::new(label).size(11.5).color(text_col))
+                            .fill(fill)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(pal.radius_ctrl.saturating_sub(2).max(1))),
+                    );
+                    if btn.hovered() {
+                        cols[i].ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if btn.clicked() && !active {
+                        *current = val;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
+}
+
+fn keycap_badge(ui: &mut egui::Ui, pal: &Palette, label: &str, assigned: bool) {
+    let fill = if assigned {
+        pal.accent.gamma_multiply(0.14)
+    } else {
+        pal.bg_desk
+    };
+    let stroke_col = if assigned {
+        pal.accent.gamma_multiply(0.45)
+    } else {
+        pal.hairline
+    };
+    let text_col = if assigned {
+        pal.ink_primary
+    } else {
+        pal.ink_muted
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, stroke_col))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).monospace().size(11.5).color(text_col));
+        });
+}
+
+fn render_theme_preview_tile(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    title: &str,
+    preview_light: bool,
+    preset: SurfacePreset,
+    selected: bool,
+) -> bool {
+    let card_h = 84.0;
+    let card_w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let stroke = if selected {
+        Stroke::new(1.6_f32, pal.accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0_f32, pal.ink_muted)
+    } else {
+        Stroke::new(1.0_f32, pal.hairline)
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(pal.radius_panel),
+        pal.bg_workspace,
+        stroke,
+        StrokeKind::Inside,
+    );
+
+    // Mini UI preview inside top portion reflecting active surface preset
+    let prev_rect = Rect::from_min_max(
+        Pos2::new(rect.left() + 10.0, rect.top() + 10.0),
+        Pos2::new(rect.right() - 10.0, rect.bottom() - 26.0),
+    );
+    let (p_desk, _p_ws, p_chrome, _p_elev, _p_hov, _p_act, p_line) =
+        surface_colors_for(preset, preview_light);
+    ui.painter().rect(
+        prev_rect,
+        CornerRadius::same(pal.radius_ctrl.min(6)),
+        p_desk,
+        Stroke::new(1.0_f32, p_line),
+        StrokeKind::Inside,
+    );
+    let mini_sidebar = Rect::from_min_max(
+        prev_rect.min,
+        Pos2::new(prev_rect.left() + 34.0, prev_rect.bottom()),
+    );
+    ui.painter().rect_filled(
+        mini_sidebar,
+        CornerRadius {
+            nw: pal.radius_ctrl.min(6),
+            sw: pal.radius_ctrl.min(6),
+            ne: 0,
+            se: 0,
+        },
+        p_chrome,
+    );
+    let mini_mon = Rect::from_min_size(
+        Pos2::new(mini_sidebar.right() + 14.0, prev_rect.top() + 10.0),
+        Vec2::new(38.0, 22.0),
+    );
+    ui.painter().rect(
+        mini_mon,
+        CornerRadius::same(3),
+        p_chrome,
+        Stroke::new(1.3_f32, pal.accent),
+        StrokeKind::Inside,
+    );
+
+    ui.painter().text(
+        Pos2::new(rect.left() + 12.0, rect.bottom() - 13.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(12.5),
+        if selected { pal.ink_primary } else { pal.ink_secondary },
+    );
+    if selected {
+        ui.painter().circle_filled(
+            Pos2::new(rect.right() - 16.0, rect.bottom() - 13.0),
+            4.5,
+            pal.accent,
+        );
+    }
+
+    resp.clicked()
 }
 
 fn dim_backdrop(ctx: &egui::Context, id: &str) -> bool {
@@ -4495,7 +5532,7 @@ fn setup_fonts(ctx: &egui::Context, lang: Language) {
     ctx.set_fonts(fonts);
 }
 
-fn apply_palette_theme(ctx: &egui::Context, pal: &Palette) {
+fn apply_palette_theme(ctx: &egui::Context, pal: &Palette, settings: &AppSettings) {
     let mut visuals = if pal.light {
         egui::Visuals::light()
     } else {
@@ -4507,7 +5544,8 @@ fn apply_palette_theme(ctx: &egui::Context, pal: &Palette) {
     visuals.faint_bg_color = pal.bg_elevated;
     visuals.window_stroke = Stroke::new(1.0_f32, pal.hairline);
 
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(pal.radius_ctrl);
+    let accent_fg = contrast_text_on(pal.accent);
     visuals.widgets.noninteractive.bg_fill = pal.bg_elevated;
     visuals.widgets.noninteractive.weak_bg_fill = pal.bg_elevated;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.hairline);
@@ -4529,7 +5567,7 @@ fn apply_palette_theme(ctx: &egui::Context, pal: &Palette) {
     visuals.widgets.active.bg_fill = pal.accent;
     visuals.widgets.active.weak_bg_fill = pal.accent;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, accent_fg);
     visuals.widgets.active.corner_radius = radius;
 
     visuals.widgets.open.bg_fill = pal.bg_hover;
@@ -4539,9 +5577,16 @@ fn apply_palette_theme(ctx: &egui::Context, pal: &Palette) {
     visuals.widgets.open.corner_radius = radius;
 
     visuals.selection.bg_fill = pal.accent;
-    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.selection.stroke = Stroke::new(1.0_f32, accent_fg);
+    visuals.window_corner_radius = CornerRadius::same(pal.radius_panel.saturating_add(2));
     ctx.set_visuals(visuals);
+
+    let zoom = match settings.ui_density {
+        UiDensity::Compact => 0.94,
+        UiDensity::Normal => 1.0,
+        UiDensity::Comfortable => 1.08,
+    };
+    ctx.set_zoom_factor(zoom);
 }
 
 fn pick_json_file(save: bool) -> Option<std::path::PathBuf> {

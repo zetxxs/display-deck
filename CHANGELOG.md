@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.0] - 2026-12-24
+
+### Added
+- **Startup Profile & Audio Restoration**: Dedicated **Startup** tab in Settings to choose **None**, **Last used**, or a **Specific** profile to apply on launch, plus automatic restoration of the active profile's audio endpoint if Windows changed it at boot (`0s`, `+2s`, `+5s` verification).
+- **Rich Theme Customization**: Added **System** theme auto-detection (`AppsUseLightTheme`), 4 surface presets (**Default**, **OLED**, **Slate**, **Warm**), custom `#RRGGBB` background picker, corner radius presets (**Sharp**, **Balanced**, **Rounded**), interface scale/density (**Compact**, **Normal**, **Comfortable**), and a **Reset theme** action.
+- **24 Languages**: Added 8 new languages rendered natively by Segoe UI (`Čeština`, `Română`, `Magyar`, `Ελληνικά`, `Tiếng Việt`, `Norsk`, `Dansk`, `Suomi`) with automatic Windows UI language detection.
+- **First-Run Window Guarantee**: On a fresh install (no `settings.json` yet), DisplayDeck always opens the main window instead of starting hidden in the tray.
+
+### Changed
+- **Redesigned Settings & Modals**: Two-pane settings window with left navigation rail (`General`, `Startup`, `Hotkeys`, `Appearance`, `Updates`), compact Language selector moved directly into **General** (removing the standalone Language tab), harmonized Hotkey and Close modals, and luminance-aware text contrast on accent buttons.
+
+### Performance
+- Cleared and shrunk display/audio caches, called `forget_all_images()` when hiding to the tray, and dropped startup profile clones before the audio verification sleeps to minimize idle memory usage.
+
 ## [0.4.1] - 2026-12-23
 
 ### Added

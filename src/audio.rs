@@ -173,6 +173,51 @@ pub fn apply_profile_audio(
     Ok(())
 }
 
+pub fn needs_audio_sync(
+    devices: &[AudioDevice],
+    desired_default: Option<&str>,
+    desired_comm: Option<&str>,
+) -> bool {
+    let def_id = desired_default.filter(|id| !id.is_empty());
+    let comm_id = desired_comm.filter(|id| !id.is_empty());
+    if def_id.is_none() && comm_id.is_none() {
+        return false;
+    }
+
+    if let Some(id) = def_id {
+        if let Some(dev) = devices.iter().find(|d| d.id == id) {
+            if !dev.is_default {
+                return true;
+            }
+            if comm_id.is_none() && !dev.is_default_communications {
+                return true;
+            }
+        }
+    }
+
+    if let Some(id) = comm_id {
+        if let Some(dev) = devices.iter().find(|d| d.id == id) {
+            if !dev.is_default_communications {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+pub fn ensure_profile_audio(
+    default_device_id: Option<&str>,
+    comm_device_id: Option<&str>,
+) -> Result<bool, String> {
+    let devices = list_playback_devices();
+    if !needs_audio_sync(&devices, default_device_id, comm_device_id) {
+        return Ok(false);
+    }
+    apply_profile_audio(default_device_id, comm_device_id)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +243,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn needs_audio_sync_detects_mismatches() {
+        let devices = vec![
+            AudioDevice {
+                id: "speakers".to_string(),
+                name: "Speakers".to_string(),
+                is_default: true,
+                is_default_communications: true,
+            },
+            AudioDevice {
+                id: "headphones".to_string(),
+                name: "Headphones".to_string(),
+                is_default: false,
+                is_default_communications: false,
+            },
+        ];
+
+        assert!(!needs_audio_sync(&devices, None, None));
+        assert!(!needs_audio_sync(&devices, Some("speakers"), None));
+        assert!(needs_audio_sync(&devices, Some("headphones"), None));
+        assert!(needs_audio_sync(&devices, Some("speakers"), Some("headphones")));
+        assert!(!needs_audio_sync(&devices, Some("missing-dev"), None));
     }
 }
